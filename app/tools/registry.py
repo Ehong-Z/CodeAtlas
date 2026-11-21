@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import time
+
+from app.policy.paths import PathPolicyError, resolve_workspace_path, resolve_workspace_root
+from app.runtime.messages import ProtocolError, decode_arguments
+from app.tools.filesystem import list_files, read_file
+from app.tools.git import git_status
+from app.tools.git_diff import git_diff
+from app.tools.rules import RuleLoadError, load_project_rules
+from app.tools.search import search_text
+from app.tools.operations import ReadOnlyOperations
+from app.tools.spec import ToolRegistryError, ToolSpec, register_specs
+
+
+class ReadOnlyToolRegistry:
+    def __init__(self, workspace_root, *, max_output_chars=12000, cancelled=None, deadline=None, operations=None):
+        if type(max_output_chars) is not int or not 1 <= max_output_chars <= 1_000_000:
+            raise ValueError("max_output_chars 必须是有效正整数。")
+        self.workspace_root = resolve_workspace_root(workspace_root)
+        self.max_output_chars = max_output_chars
+        self.cancelled = cancelled or (lambda: False)
+        self.deadline = deadline
+        if operations is not None and not isinstance(operations, ReadOnlyOperations):
+            raise TypeError("operations 必须由可信宿主提供 ReadOnlyOperations。")
+        self._operations = operations or ReadOnlyOperations()
+        self._recorder = None
+        self._specs = register_specs(self._tool_specs())
+
+    def attach_recorder(self, recorder):
+        if recorder is not None and not (hasattr(recorder, "emit") or hasattr(recorder, "append_event")):
+            raise TypeError("recorder 必须提供 emit 或 append_event。")
+        self._recorder = recorder
+        return self
+
+    @contextmanager
+    def bind_cancellation(self, cancelled):
+        if not callable(cancelled):
+            raise TypeError("cancelled 必须是可调用对象。")
+        original = self.cancelled
+        self.cancelled = lambda: original() or cancelled()
+        try:
+            yield self
+        finally:
+            self.cancelled = original
+
+    def schemas(self):
+        return [spec.schema() for spec in self._specs.values()]
+
+    def _tool_specs(self):
+        return [ToolSpec(**schema, execute=lambda args, name=schema["name"]: self._execute_read_only(name, args)) for schema in self._read_only_schemas()]
+
+    def _read_only_schemas(self):
+        return [
+            {"name": "list_files", "description": "列出授权工作区内的非敏感文件。", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_entries": {"type": "integer", "minimum": 1}}, "additionalProperties": False}},
+            {"name": "read_file", "description": "读取授权工作区内的 UTF-8 文本文件。", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer", "minimum": 1}, "start_line": {"type": "integer", "minimum": 1}, "max_lines": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False}},
+            {"name": "search_text", "description": "在授权工作区内搜索文字。", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1}, "max_files": {"type": "integer", "minimum": 1}}, "required": ["query"], "additionalProperties": False}},
+            {"name": "git_status", "description": "观察授权工作区对应的 Git 状态。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            {"name": "git_diff", "description": "观察安全过滤后的暂存区与工作树 Diff；未跟踪文件只返回路径。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            {"name": "rules", "description": "加载目标路径作用域内的 AGENTS.md 规则。", "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "additionalProperties": False}},
+        ]
+
+    def execute(self, name: str, arguments) -> dict:
+        started = time.monotonic()
+        self._record("tool_started", tool_name=name)
+        try:
+            if not isinstance(name, str) or not name.strip():
+                raise ToolRegistryError("工具名称无效。")
+            args = decode_arguments(arguments) if isinstance(arguments, str) else arguments
+            if not isinstance(args, dict):
+                raise ProtocolError("工具参数必须是JSON对象。")
+            self._check_abort()
+            self._validate_args(name, args)
+            result = self._dispatch(name, args)
+        except ProtocolError as error:
+            result = self._denied("invalid_arguments", str(error))
+        except (ToolRegistryError, PathPolicyError, RuleLoadError, ValueError, OSError) as error:
+            code = self._error_code(error)
+            result = {"status": code if code in {"cancelled", "timeout"} else "denied", "error": {"code": code, "message": str(error)}}
+        result = self._bound_result(result)
+        payload = {"tool_name": name, "status": result.get("status"), "elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
+        if "error" in result:
+            payload["error_code"] = result["error"]["code"]
+        self._record("tool_finished", **payload)
+        return result
+
+    def _bound_result(self, result):
+        try:
+            serialized = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            result = {"status": "error", "error": {"code": "invalid_tool_result"}}
+            serialized = json.dumps(result, ensure_ascii=False, allow_nan=False)
+        if len(serialized) > self.max_output_chars:
+            return {"status": "budget_exhausted", "error": {"code": "output_budget_exhausted"}}
+        return result
+
+    def _dispatch(self, name, args):
+        spec = self._specs.get(name)
+        if spec is None:
+            return self._denied("unknown_tool", f"未知工具：{name}")
+        return spec.execute(args)
+
+    def _execute_read_only(self, name, args):
+        if name == "list_files":
+            return self._invoke_operation(name, list_files, args, args.get("path", "."), max_entries=args.get("max_entries", 200), cancelled=self.cancelled, deadline=self.deadline)
+        if name == "read_file":
+            return self._invoke_operation(name, read_file, args, args["path"], max_bytes=args.get("max_bytes", min(128 * 1024, self.max_output_chars * 4)), start_line=args.get("start_line", 1), max_lines=args.get("max_lines", 2000), cancelled=self.cancelled, deadline=self.deadline)
+        if name == "search_text":
+            return self._invoke_operation(name, search_text, args, args["query"], args.get("path", "."), max_results=args.get("max_results", 100), max_files=args.get("max_files", 200), max_output_chars=self.max_output_chars, cancelled=self.cancelled, deadline=self.deadline)
+        if name == "git_status":
+            return self._invoke_operation(name, git_status, args, timeout_seconds=5, cancelled=self.cancelled, deadline=self.deadline)
+        if name == "git_diff":
+            return self._invoke_operation(name, git_diff, args, max_output_chars=self.max_output_chars, timeout_seconds=5, cancelled=self.cancelled, deadline=self.deadline)
+        if name == "rules":
+            return load_project_rules(self.workspace_root, args.get("target", "."))
+        return self._denied("unknown_tool", f"未知工具：{name}")
+
+    def _invoke_operation(self, name, default, arguments, *positional, **options):
+        operation = self._operations.resolve(name, default)
+        if operation is not default:
+            expect = {"read_file": "file", "list_files": "directory"}.get(name)
+            resolve_workspace_path(self.workspace_root, arguments.get("path", "."), expect=expect)
+        self._check_abort()
+        result = operation(self.workspace_root, *positional, **options)
+        self._check_abort()
+        return result
+
+    def _validate_args(self, name, args):
+        spec = self._specs.get(name)
+        if spec is not None:
+            spec.validate(args)
+
+    def _check_abort(self):
+        if self.cancelled():
+            raise ToolRegistryError("操作已取消。")
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise ToolRegistryError("操作超过时间预算。")
+
+    @staticmethod
+    def _error_code(error):
+        if isinstance(error, PathPolicyError):
+            return error.code
+        message = str(error)
+        if "取消" in message:
+            return "cancelled"
+        if "时间预算" in message or "超时" in message:
+            return "timeout"
+        return "invalid_arguments"
+
+    @staticmethod
+    def _denied(code, message):
+        return {"status": code if code in {"cancelled", "timeout"} else "denied", "error": {"code": code, "message": message}}
+
+    def _record(self, event_type, **payload):
+        if self._recorder is None:
+            return
+        if hasattr(self._recorder, "emit"):
+            self._recorder.emit(event_type, **payload)
+        else:
+            self._recorder.append_event(event_type, **payload)
+

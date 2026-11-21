@@ -1,0 +1,18 @@
+CodeAtlas desktop UI adaptations (2026-11-21)
+
+Paseo - Copyright (c) 2025-present Mohamed Boudra
+Source: https://github.com/getpaseo/paseo
+Local reference commit: 1fe7bf1ccc4798cfd670a0f0e0a62672e846de66
+Adapted files: packages/app/src/styles/theme.ts,
+packages/app/src/components/ui/control-geometry.ts.
+Copied light/default Paseo dark palette, font stacks, spacing, radii and pointer
+control geometry into src/styles.css. React Native declarations were converted
+to CSS; state colors, contrast, density and CodeAtlas semantic aliases adapted.
+License: licenses/Paseo-Apache-2.0.txt
+
+Synara - Copyright (c) 2026 T3 Tools Inc.; 2026 Emanuele Di Pietro
+Local reference commit: 74d00a4818a4725aa741649468cc312865215b20
+Adapted layout: apps/web/src/routes/_chat.tsx and the supplied desktop screenshot.
+Converted flex workspace/panel composition to CodeAtlas App.tsx and styles.css:
+18% sidebar and equally sized chat/evidence columns, independent scroll regions.
+License: licenses/Synara-MIT.txt

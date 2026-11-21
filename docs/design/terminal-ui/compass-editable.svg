@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="388" height="396" viewBox="0 0 388 396">
+<title>CodeAtlas terminal — startup labels use local observations; workflow states are previews</title>
+<rect width="388" height="396" fill="#0C0C0C"/>
+<text y="44" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#FFFFFF" xml:space="preserve"><tspan x="194">N</tspan></text>
+<text y="64" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="131">.</tspan><tspan x="140">-</tspan><tspan x="149">-</tspan><tspan x="158">-</tspan><tspan x="167">-</tspan><tspan x="176">-</tspan><tspan x="185">-</tspan><tspan x="194">|</tspan><tspan x="203">-</tspan><tspan x="212">-</tspan><tspan x="221">-</tspan><tspan x="230">-</tspan><tspan x="239">-</tspan><tspan x="248">-</tspan><tspan x="257">.</tspan></text>
+<text y="84" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="95">.</tspan><tspan x="104">-</tspan><tspan x="113">-</tspan><tspan x="122">&#x27;</tspan></text>
+<text y="84" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="266">&#x27;</tspan><tspan x="275">-</tspan><tspan x="284">-</tspan><tspan x="293">.</tspan></text>
+<text y="104" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="77">.</tspan><tspan x="86">&#x27;</tspan></text>
+<text y="104" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="194">^</tspan></text>
+<text y="104" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="302">&#x27;</tspan><tspan x="311">.</tspan></text>
+<text y="124" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="68">/</tspan></text>
+<text y="124" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="95">\</tspan></text>
+<text y="124" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="194">:</tspan></text>
+<text y="124" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="293">/</tspan></text>
+<text y="124" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="320">\</tspan></text>
+<text y="144" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="59">/</tspan></text>
+<text y="144" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="185">/</tspan></text>
+<text y="144" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="194">:</tspan><tspan x="203">\</tspan></text>
+<text y="144" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="329">\</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="59">|</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="167">\</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="185">=</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="194">:</tspan><tspan x="203">:</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="221">/</tspan></text>
+<text y="164" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="329">|</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="59">|</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="158">/</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="167">\</tspan><tspan x="176">:</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="185">=</tspan><tspan x="194">=</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="203">:</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="212">=</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#646464" xml:space="preserve"><tspan x="221">/</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#D0D0D0" xml:space="preserve"><tspan x="230">\</tspan></text>
+<text y="184" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="329">|</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A6A6A6" xml:space="preserve"><tspan x="32">W</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="59">|</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="68">-</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="122">&lt;</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="131">=</tspan><tspan x="140">=</tspan><tspan x="149">=</tspan><tspan x="158">=</tspan><tspan x="167">=</tspan><tspan x="176">=</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="185">:</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#FFFFFF" xml:space="preserve"><tspan x="194">+</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="203">:</tspan><tspan x="212">:</tspan><tspan x="221">:</tspan><tspan x="230">:</tspan><tspan x="239">:</tspan><tspan x="248">:</tspan><tspan x="257">:</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="266">&gt;</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="320">-</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="329">|</tspan></text>
+<text y="204" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A6A6A6" xml:space="preserve"><tspan x="347">E</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="59">|</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="158">\</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#E6E6E6" xml:space="preserve"><tspan x="167">/</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#646464" xml:space="preserve"><tspan x="176">:</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#D0D0D0" xml:space="preserve"><tspan x="185">=</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="194">:</tspan><tspan x="203">:</tspan><tspan x="212">:</tspan><tspan x="221">\</tspan><tspan x="230">/</tspan></text>
+<text y="224" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="329">|</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="59">|</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="167">/</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#D0D0D0" xml:space="preserve"><tspan x="185">=</tspan><tspan x="194">=</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="203">:</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="221">\</tspan></text>
+<text y="244" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="329">|</tspan></text>
+<text y="264" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="59">\</tspan></text>
+<text y="264" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#D0D0D0" xml:space="preserve"><tspan x="185">\</tspan><tspan x="194">=</tspan></text>
+<text y="264" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#787878" xml:space="preserve"><tspan x="203">/</tspan></text>
+<text y="264" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="329">/</tspan></text>
+<text y="284" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="68">\</tspan></text>
+<text y="284" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="95">/</tspan></text>
+<text y="284" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#BABABA" xml:space="preserve"><tspan x="194">v</tspan></text>
+<text y="284" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="293">\</tspan></text>
+<text y="284" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="320">/</tspan></text>
+<text y="304" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="77">&#x27;</tspan><tspan x="86">.</tspan></text>
+<text y="304" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="302">.</tspan><tspan x="311">&#x27;</tspan></text>
+<text y="324" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="95">&#x27;</tspan><tspan x="104">-</tspan><tspan x="113">-</tspan><tspan x="122">.</tspan></text>
+<text y="324" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="266">.</tspan><tspan x="275">-</tspan><tspan x="284">-</tspan><tspan x="293">&#x27;</tspan></text>
+<text y="344" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="131">&#x27;</tspan><tspan x="140">_</tspan><tspan x="149">_</tspan><tspan x="158">_</tspan><tspan x="167">_</tspan><tspan x="176">_</tspan><tspan x="185">_</tspan></text>
+<text y="344" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A4A4A4" xml:space="preserve"><tspan x="194">|</tspan></text>
+<text y="344" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#8E8E8E" xml:space="preserve"><tspan x="203">_</tspan><tspan x="212">_</tspan><tspan x="221">_</tspan><tspan x="230">_</tspan><tspan x="239">_</tspan><tspan x="248">_</tspan><tspan x="257">&#x27;</tspan></text>
+<text y="364" font-family="Cascadia Code,Microsoft YaHei,monospace" font-size="16" fill="#A6A6A6" xml:space="preserve"><tspan x="194">S</tspan></text>
+</svg>
