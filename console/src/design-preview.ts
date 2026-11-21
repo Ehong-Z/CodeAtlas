@@ -34,7 +34,7 @@ export function createPreviewTasks(): TaskDetail[] {
         { type: 'approval_required', sequence: 3, event_id: 'example-3', tool_name: 'run_tests', status: 'pending', timestamp: exampleTime },
       ],
       pending_approval: {
-        operation_id: 'example-test-01', snapshot_sha256: snapshot,
+        operation_id: 'example-test-01', snapshot_sha256: snapshot, expires_at: Date.now() / 1000 + 3600,
         operation: { action: 'run_tests', arguments: { request: { paths: ['app', 'tests'], start_directory: 'tests', pattern: 'test*.py' } } },
         manifest: { files: ['app/tools/registry.py', 'tests/test_sandbox.py'], execution: '隔离容器', network: 'disabled', source_writeback: false },
         effects: { execution: '仅在隔离副本中运行测试', workspace_changes: '无', network: '禁用' },

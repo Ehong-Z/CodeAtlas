@@ -1,4 +1,6 @@
 import ast
+from pathlib import Path
+import tempfile
 import unittest
 
 from app.core.paths import DATA_ROOT, PROJECT_ROOT, resolve_workspace_root
@@ -28,8 +30,15 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_workspace_root_is_explicit_and_data_is_preserved(self):
         self.assertEqual(DATA_ROOT, PROJECT_ROOT / "data")
-        self.assertTrue(DATA_ROOT.is_dir())
-        self.assertEqual(resolve_workspace_root(PROJECT_ROOT), PROJECT_ROOT)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "workspace"
+            data = workspace / "data"
+            data.mkdir(parents=True)
+            sentinel = data / "sentinel.txt"
+            sentinel.write_bytes(b"synthetic preserved data")
+            self.assertEqual(resolve_workspace_root(workspace), workspace.resolve())
+            self.assertTrue(data.is_dir())
+            self.assertEqual(sentinel.read_bytes(), b"synthetic preserved data")
 
 
 if __name__ == "__main__":

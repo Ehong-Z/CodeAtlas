@@ -460,7 +460,7 @@ export default function App() {
     setTab('conversation');
     setEvidenceTab(identifier === 'example-recovery' ? 'receipts' : 'changes');
     requestAnimationFrame(() => {
-      mainPanelRef.current?.scrollTo({ top: 0 });
+      mainPanelRef.current?.querySelector('.main-scroll')?.scrollTo({ top: 0 });
       if (!identifier) composerRef.current?.focus({ preventScroll: true });
     });
   }, []);
@@ -575,7 +575,7 @@ export default function App() {
   return <div ref={workbenchRef} className={`workbench${sidebarOpen ? '' : ' sidebar-collapsed'}`} data-theme={theme}>
     <a className="skip-link" href="#main-workspace">跳到工作区</a>
     <aside id="session-sidebar" className="sidebar" aria-label="任务与会话" hidden={!sidebarOpen}>
-      <div className="brand"><button className="brand-home" aria-label="CodeAtlas 首页" onClick={() => { chooseTask(null); setSidebarTab('tasks'); }}><span className="brand-mark"><Icon name="compass" /></span><strong>CodeAtlas</strong></button><button className="icon-button sidebar-collapse" aria-label="收起会话侧栏" title="收起侧栏" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onClick={() => setSidebarOpen(false)}><Icon name="panel" /></button></div>
+      <div className="brand"><button className="brand-home" aria-label="CodeAtlas 首页" onClick={() => { chooseTask(null); setSidebarTab('tasks'); }}><span className="brand-mark"><Icon name="compass" /></span><strong>CodeAtlas</strong></button><button className="icon-button sidebar-collapse" aria-label="收起会话侧栏" title="收起侧栏" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onClick={() => { setSidebarOpen(false); requestAnimationFrame(() => mainPanelRef.current?.querySelector<HTMLButtonElement>('.sidebar-expand')?.focus()); }}><Icon name="panel" /></button></div>
       <div className="sidebar-content">
         <button className="new-task" aria-keyshortcuts="Control+Shift+O Meta+Shift+O" onClick={() => { chooseTask(null); setSidebarTab('tasks'); }}><Icon name="plus" />新建会话<kbd>Ctrl ⇧ O</kbd></button>
         <label className="sidebar-search"><Icon name="search" /><span className="sr-only">搜索任务或会话</span><input ref={searchRef} type="search" placeholder="搜索会话" aria-keyshortcuts="Control+K Meta+K" value={taskFilter} onChange={event => setTaskFilter(event.target.value)} /><kbd>Ctrl K</kbd></label>
@@ -597,7 +597,7 @@ export default function App() {
         <main ref={mainPanelRef} id="main-workspace" className={`main-panel${newTask ? ' is-new-task' : ''}`} tabIndex={-1}>
           <header className="topbar">
             <div className="workspace-location">
-              <button className="icon-button sidebar-expand" aria-label="展开会话侧栏" title="展开侧栏" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onClick={() => setSidebarOpen(true)}><Icon name="panel" /></button>
+              <button className="icon-button sidebar-expand" aria-label="展开会话侧栏" title="展开侧栏" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onClick={() => { setSidebarOpen(true); requestAnimationFrame(() => searchRef.current?.focus()); }}><Icon name="panel" /></button>
               <Icon name={auditId ? 'history' : 'chat'} />
               <h1 title={auditId ? '会话审计' : task?.title}>{auditId ? '会话审计' : newTask ? '新建会话' : task?.title || '正在读取任务…'}</h1>
             </div>

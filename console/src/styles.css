@@ -371,7 +371,6 @@ button.primary.send-button:disabled { opacity: 1; background: var(--primary-disa
 .inspector-empty { padding: 72px 24px 24px; text-align: center; }
 .inspector-empty h3 { font-size: 16px; font-weight: 500; }
 .inspector-empty > p { color: var(--secondary); font-size: 12px; line-height: 1.9; margin-top: 13px; }
-.empty-evidence-rows > div > span:last-child { margin-left: auto; color: var(--muted); font-size: 12px; }
 .inspector-local-note { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin-top: 30px; }
 .inspector-local-note svg { width: 13px; height: 13px; }
 .timeline { list-style: none; padding: 0; }

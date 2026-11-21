@@ -282,4 +282,13 @@ node_modules/
 /docs/evidence/
 /console/test-results/
 /console/playwright-report/
+/console/*.jpg
+/console/*.png
+/docs/design/terminal-ui/*.png
+/docs/design/terminal-ui/*.jpg
+/docs/design/terminal-ui/*.gif
+/docs/design/terminal-ui/*.zip
+/docs/design/terminal-ui/*-check.json
+/docs/design/terminal-ui/startup-observation.json
+/docs/design/terminal-ui/verification.json
 /.vscode/

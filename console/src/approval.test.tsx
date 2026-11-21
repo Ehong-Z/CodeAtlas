@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.tsx';
+import { createPreviewTasks } from './design-preview.ts';
 import type { AtlasEvent, TaskDetail } from './types.ts';
 
 const now = new Date('2026-11-20T12:00:00Z');
@@ -228,6 +229,14 @@ describe('approval user behavior', () => {
 });
 
 describe('desktop workspace', () => {
+  it('creates a preview approval that remains usable when the calendar advances', () => {
+    const initialExpiry = createPreviewTasks()[0].pending_approval!.expires_at as number;
+    vi.setSystemTime(new Date(now.getTime() + 86400000));
+    const nextExpiry = createPreviewTasks()[0].pending_approval!.expires_at as number;
+    expect(initialExpiry).toBe(now.getTime() / 1000 + 3600);
+    expect(nextExpiry).toBe(Date.now() / 1000 + 3600);
+  });
+
   it('opens both side panels and restores the evidence panel after collapsing it', async () => {
     const service = new TaskService();
     service.detail = { ...service.detail, active: false, pending_approval: null, status: 'completed' };
