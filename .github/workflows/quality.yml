@@ -17,7 +17,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e . ruff mypy build
+      - name: Use a canonical temporary directory
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          temporary = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              for name in ("TMPDIR", "TEMP", "TMP"):
+                  environment.write(f"{name}={temporary}\n")
+      - run: python -m pip install -e . -r requirements/dev.txt
       - run: python scripts/quality_gate.py --report "${{ runner.temp }}/codeatlas-quality.json"
       - run: python -m build --outdir "${{ runner.temp }}/codeatlas-dist"
       - run: python scripts/verify_install.py --wheel-dir "${{ runner.temp }}/codeatlas-dist"

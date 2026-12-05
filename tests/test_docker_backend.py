@@ -326,7 +326,8 @@ class DockerBackendTests(unittest.TestCase):
                 result = (backend or self.backend()).run_tests(snapshot, {"paths": ["tests"], "start_directory": "tests", "pattern": "test*.py"}, cancelled=cancelled, deadline=deadline)
         return result, calls
 
-    def test_run_probes_preserve_cancellation_and_deadline(self):
+    @patch("app.execution.docker.time.monotonic", return_value=12340.0)
+    def test_run_probes_preserve_cancellation_and_deadline(self, monotonic):
         def cancelled():
             return False
         deadline = 12345.0
@@ -526,7 +527,8 @@ class DockerBackendTests(unittest.TestCase):
                 self.assertIs(result["diagnosis"]["state_error"], True)
                 self.assertNotIn("secret daemon diagnostic", json.dumps(result))
 
-    def test_timeout_and_cancel_take_priority_over_exit_zero_with_independent_cleanup_budget(self):
+    @patch("app.execution.docker.time.monotonic", return_value=12346.0)
+    def test_timeout_and_cancel_take_priority_over_exit_zero_with_independent_cleanup_budget(self, monotonic):
         state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
         for reason in ("timeout", "cancelled"):
             with self.subTest(reason=reason):

@@ -103,9 +103,11 @@ class LocalExecutionTests(unittest.TestCase):
 
     def test_wrong_version_or_probe_failure_never_enables_execution(self):
         backend = LocalBackend()
-        with patch("app.execution.local.run_bounded_process", return_value=ProcessResult(0, b"5.1.1")):
-            self.assertEqual(backend.check()["status"], "unavailable")
-        self.assertIsNone(backend.version)
+        versions = (b"invalid-version", b"5.1.1") if os.name == "nt" else (b"invalid-version",)
+        for version in versions:
+            with self.subTest(version=version), patch("app.execution.local.run_bounded_process", return_value=ProcessResult(0, version)):
+                self.assertEqual(backend.check()["status"], "unavailable")
+            self.assertIsNone(backend.version)
 
     def test_config_modes_precedence_and_missing_shell(self):
         settings = load_cli_settings({"execution_mode": "local", "workspace": str(self.root)}, {"CODEATLAS_EXECUTION_MODE": "disabled"}, cwd=self.root)

@@ -10,7 +10,7 @@ from app.tools.search import search_text
 class SearchToolTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
-        self.root = Path(self.tempdir.name)
+        self.root = Path(self.tempdir.name).resolve()
         (self.root / "src").mkdir()
         (self.root / "src" / "one.txt").write_text("needle here\n", encoding="utf-8")
         (self.root / "src" / "two.txt").write_text("other\nneedle again\n", encoding="utf-8")

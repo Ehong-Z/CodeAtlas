@@ -10,7 +10,7 @@ class ProcessTree:
     def __init__(self):
         self.job = None
         self.process = None
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
 
@@ -42,7 +42,7 @@ class ProcessTree:
                 raise ctypes.WinError(ctypes.get_last_error())
 
     def start(self, command, **options):
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             from ctypes import wintypes
             options["creationflags"] = 0x4 | 0x08000000  # suspended, hidden
@@ -68,7 +68,7 @@ class ProcessTree:
         return self.process
 
     def close(self):
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             import time
             confirmed = True
