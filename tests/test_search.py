@@ -78,7 +78,7 @@ class SearchToolTests(unittest.TestCase):
     def test_search_reports_lines_and_respects_result_file_and_output_budgets(self):
         result = search_text(self.root, "needle", path="src")
         self.assertEqual(result["status"], "ok")
-        self.assertEqual([(item["path"], item["line"]) for item in result["matches"]], [("src/one.txt", 1), ("src/two.txt", 2)])
+        self.assertCountEqual([(item["path"], item["line"]) for item in result["matches"]], [("src/one.txt", 1), ("src/two.txt", 2)])
 
         limited_results = search_text(self.root, "needle", path="src", max_results=1)
         self.assertEqual(len(limited_results["matches"]), 1)

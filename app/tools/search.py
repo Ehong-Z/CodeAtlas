@@ -49,7 +49,7 @@ def _iter_files(root, target, *, max_files, cancelled, deadline, state):
         except OSError:
             continue
         with iterator:
-            for entry in sorted(iterator, key=lambda item: item.name):
+            for entry in iterator:
                 abort = _abort_status(cancelled, deadline)
                 if abort:
                     state["abort"] = abort
