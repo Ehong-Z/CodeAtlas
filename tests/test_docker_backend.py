@@ -11,15 +11,31 @@ from unittest.mock import patch
 from types import SimpleNamespace
 import subprocess
 
-from app.execution.docker import BOOTSTRAP, DockerBackend
+from app.execution.docker import BOOTSTRAP, CONTROL_OUTPUT_BYTES, PROBE_CHECKS, RUNTIME_PROBE, RUNTIME_RESULT_PREFIX, DockerBackend
+from app.execution.backend import ExecutionContext, execution_context
 from app.execution.process import ProcessResult
 from app.execution.snapshot import capture_snapshot
 
 
 IMAGE = "sha256:" + "a" * 64
+CONTAINER_ID = "c" * 64
+CONTAINER_NAME = "codeatlas-" + "c" * 32
+PROBE = {"python_version": "3.14.10", "checks": dict.fromkeys(PROBE_CHECKS, True)}
+RUNTIME_RECEIPT = RUNTIME_RESULT_PREFIX + json.dumps(PROBE).encode() + b"\n"
 
 
 class DockerBackendTests(unittest.TestCase):
+    def test_cancelled_before_launch_has_confirmed_no_container_effect(self):
+        backend = DockerBackend(IMAGE, executable=sys.executable)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sample.py").write_text("pass")
+            snapshot = capture_snapshot(root, ["sample.py"])
+            with patch.object(DockerBackend, "_call") as call:
+                result = backend.run_tests(snapshot, {"paths": ["sample.py"]}, cancelled=lambda: True)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertIs(result.get("cleanup_confirmed"), True)
+        call.assert_not_called()
     def setUp(self):
         runtime = patch.object(DockerBackend, "_runtime_check", create=True, return_value={"status": "ready", "runtime": {"client_version": "fixture-client", "python_version": "3.14.10"}})
         runtime.start()
@@ -32,6 +48,139 @@ class DockerBackendTests(unittest.TestCase):
         info = {"OSType": "linux", "ServerVersion": "29.0.0", "Warnings": [], "MemoryLimit": True, "SwapLimit": True, "PidsLimit": True, "CpuCfsQuota": True, "SecurityOptions": ["name=seccomp,profile=builtin"]}
         image = {"Id": IMAGE, "Os": "linux", "Config": {"Volumes": None, "OnBuild": None}}
         return info, image
+
+    @staticmethod
+    def inspected_container():
+        return {
+            "Id": CONTAINER_ID,
+            "Name": "/" + CONTAINER_NAME,
+            "Image": IMAGE,
+            "State": {"Status": "created", "Running": False, "OOMKilled": False, "ExitCode": 0, "Error": ""},
+            "Config": {
+                "Image": IMAGE, "User": "65534:65534", "WorkingDir": "/workspace",
+                "Entrypoint": ["/usr/local/bin/python3"],
+                "Cmd": ["-I", "-S", "-B", "-c", BOOTSTRAP, '{"paths": ["tests"], "pattern": "test*.py", "start_directory": "tests"}'],
+                "Volumes": None, "OpenStdin": True, "Tty": False, "Healthcheck": {"Test": ["NONE"]},
+            },
+            "HostConfig": {
+                "NetworkMode": "none", "Privileged": False, "CapDrop": ["ALL"], "CapAdd": None,
+                "ReadonlyRootfs": True, "SecurityOpt": ["no-new-privileges=true"],
+                "Memory": 268435456, "MemorySwap": 268435456, "NanoCpus": 1000000000,
+                "PidsLimit": 64, "IpcMode": "private", "CgroupnsMode": "private",
+                "PidMode": "", "UTSMode": "", "UsernsMode": "", "Init": True,
+                "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+                "LogConfig": {"Type": "none", "Config": {}}, "ShmSize": 8388608,
+                "Binds": None, "Mounts": None, "VolumesFrom": None, "Devices": [],
+                "DeviceRequests": None, "PortBindings": {}, "PublishAllPorts": False,
+                "Ulimits": [{"Name": "nofile", "Soft": 256, "Hard": 256}, {"Name": "core", "Soft": 0, "Hard": 0}],
+                "Tmpfs": {
+                    "/workspace": "rw,noexec,nosuid,nodev,size=32m,mode=0700,uid=65534,gid=65534",
+                    "/tmp": "rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=65534,gid=65534",
+                },
+            },
+            "Mounts": [], "NetworkSettings": {"Networks": {"none": {}}},
+        }
+
+    def test_workload_is_created_and_inspected_before_start_and_receiving_snapshot(self):
+        result, calls = self.run_with_calls([ProcessResult(0, b"")])
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual([arguments[0] for arguments, _ in calls], ["info", "image", "version", "create", "container", "start", "container", "container", "rm"])
+        self.assertEqual(calls[4][0], ("container", "inspect", CONTAINER_ID))
+        self.assertEqual(calls[5][0], ("start", "--attach", "--interactive", CONTAINER_ID))
+        self.assertEqual(calls[-1][0], ("rm", "--force", "--volumes", CONTAINER_ID))
+        self.assertNotIn("input_bytes", calls[3][1])
+        self.assertNotIn("input_bytes", calls[4][1])
+        self.assertIn(b"workspace/tests/test_example.py", calls[5][1]["input_bytes"])
+
+    def test_workload_configuration_drift_is_rejected_before_start(self):
+        cases = (
+            ("Image", "sha256:" + "b" * 64), ("Id", "d" * 64), ("Name", "/unexpected"),
+            ("State", {"Status": "running", "Running": True}),
+            ("Config.User", "0:0"), ("Config.WorkingDir", "/"), ("Config.Image", "python:latest"),
+            ("Config.Entrypoint", ["/bin/sh"]), ("Config.Cmd", ["-c", "unapproved"]),
+            ("Config.Volumes", {"/host": {}}), ("Config.OpenStdin", False), ("Config.Tty", True),
+            ("Config.Healthcheck", {"Test": ["CMD", "/bin/sh", "-c", "unapproved"]}),
+            ("HostConfig.NetworkMode", "bridge"), ("HostConfig.Privileged", True),
+            ("HostConfig.CapDrop", []), ("HostConfig.CapAdd", ["SYS_ADMIN"]),
+            ("HostConfig.ReadonlyRootfs", False), ("HostConfig.SecurityOpt", []),
+            ("HostConfig.SecurityOpt", ["no-new-privileges=true", "seccomp=unconfined"]),
+            ("HostConfig.Memory", 0), ("HostConfig.MemorySwap", -1), ("HostConfig.NanoCpus", 0),
+            ("HostConfig.PidsLimit", -1), ("HostConfig.IpcMode", "host"),
+            ("HostConfig.CgroupnsMode", "host"), ("HostConfig.PidMode", "host"),
+            ("HostConfig.UTSMode", "host"), ("HostConfig.UsernsMode", "host"),
+            ("HostConfig.Init", False), ("HostConfig.RestartPolicy", {"Name": "always"}),
+            ("HostConfig.LogConfig", {"Type": "json-file"}), ("HostConfig.ShmSize", 67108864),
+            ("HostConfig.Binds", ["/:/host:ro"]), ("HostConfig.Mounts", [{"Type": "bind", "Target": "/host", "Source": "/"}]),
+            ("HostConfig.VolumesFrom", ["other"]), ("HostConfig.Devices", [{"PathOnHost": "/dev/sda"}]),
+            ("HostConfig.DeviceRequests", [{"Count": -1}]), ("HostConfig.PortBindings", {"80/tcp": [{"HostPort": "8080"}]}),
+            ("HostConfig.PublishAllPorts", True), ("HostConfig.Ulimits", []),
+            ("HostConfig.Tmpfs", {"/workspace": "rw,size=32m", "/tmp": "rw,size=16m"}),
+            ("Mounts", [{"Type": "bind", "Source": "/", "Destination": "/host", "RW": False}]),
+            ("NetworkSettings.Networks", {"none": {}, "bridge": {}}),
+        )
+        for path, value in cases:
+            inspected = self.inspected_container()
+            target = inspected
+            keys = path.split(".")
+            for key in keys[:-1]:
+                target = target[key]
+            target[keys[-1]] = value
+            with self.subTest(field=path, value=value):
+                result, calls = self.run_with_calls([ProcessResult(0, b"")], inspection=self.response([inspected]))
+                self.assertEqual(result["status"], "unavailable")
+                self.assertEqual(result["error"]["code"], "container_isolation_unverified")
+                self.assertFalse(any(arguments[0] == "start" for arguments, _ in calls))
+                self.assertEqual(calls[-1][0][:3], ("rm", "--force", "--volumes"))
+                self.assertTrue(result["cleanup_confirmed"])
+
+    def test_failed_or_malformed_inspection_is_cleaned_without_start(self):
+        for inspection in (ProcessResult(1, b"inspect failed"), ProcessResult(0, b"not json"), self.response([]), self.response([{}]), self.response([self.inspected_container(), self.inspected_container()]), self.response([None])):
+            with self.subTest(inspection=inspection):
+                result, calls = self.run_with_calls([ProcessResult(0, b"")], inspection=inspection)
+                self.assertEqual(result["status"], "unavailable")
+                self.assertFalse(any(arguments[0] == "start" for arguments, _ in calls))
+                self.assertTrue(result["cleanup_confirmed"])
+
+    def test_inspection_accepts_omitted_empty_mounts_and_reordered_ulimits(self):
+        inspected = self.inspected_container()
+        del inspected["HostConfig"]["Mounts"]
+        inspected["HostConfig"]["Ulimits"].reverse()
+        command = inspected["Config"]["Cmd"]
+        self.assertTrue(self.backend()._verified_container(json.dumps([inspected]).encode(), CONTAINER_ID, CONTAINER_NAME, command))
+
+    def test_prestart_inspection_preserves_inherited_oci_labels(self):
+        inspected = self.inspected_container()
+        labels = {"codeatlas.managed-by": "codeatlas", "codeatlas.owner": "d" * 64, "codeatlas.operation": "operation", "codeatlas.session": "session"}
+        inspected["Config"]["Labels"] = {**labels, "org.opencontainers.image.title": "trusted runtime"}
+        self.assertTrue(self.backend()._verified_container(json.dumps([inspected]).encode(), CONTAINER_ID, CONTAINER_NAME, inspected["Config"]["Cmd"], labels))
+        inspected["Config"]["Labels"]["codeatlas.owner"] = "e" * 64
+        self.assertFalse(self.backend()._verified_container(json.dumps([inspected]).encode(), CONTAINER_ID, CONTAINER_NAME, inspected["Config"]["Cmd"], labels))
+
+    def test_create_and_inspect_interruption_prevents_start_and_preserves_cleanup(self):
+        for phase in ("creation", "inspection"):
+            for reason, status in (("cancelled", "cancelled"), ("timeout", "failed")):
+                with self.subTest(phase=phase, reason=reason):
+                    result, calls = self.run_with_calls([ProcessResult(0, b"")], **{phase: ProcessResult(-1, b"partial", reason)})
+                    self.assertEqual(result["status"], "unknown" if phase == "creation" else status)
+                    self.assertEqual(result["error"]["code"], "cleanup_unconfirmed" if phase == "creation" else reason)
+                    self.assertFalse(any(arguments[0] == "start" for arguments, _ in calls))
+                    self.assertEqual(result["cleanup_confirmed"], phase != "creation")
+
+    def test_inspection_rejection_with_unconfirmed_cleanup_remains_unknown(self):
+        result, calls = self.run_with_calls([ProcessResult(1, b"cannot remove"), ProcessResult(0, b"still-present")], inspection=self.response([{}]))
+        self.assertEqual(result["status"], "unknown")
+        self.assertFalse(result["cleanup_confirmed"])
+        self.assertEqual(result["error"]["code"], "cleanup_unconfirmed")
+        self.assertFalse(any(arguments[0] == "start" for arguments, _ in calls))
+
+    def test_failed_or_invalid_creation_absence_remains_unknown_without_fixed_id(self):
+        for creation in (ProcessResult(125, b"create rejected"), ProcessResult(1, b"EOF"), ProcessResult(0, b""), ProcessResult(0, b"short-id"), ProcessResult(0, (CONTAINER_ID + "\nextra").encode())):
+            with self.subTest(creation=creation):
+                result, calls = self.run_with_calls([ProcessResult(0, b"")], creation=creation)
+                self.assertEqual(result["status"], "unknown")
+                self.assertFalse(result["cleanup_confirmed"])
+                self.assertFalse(any(arguments[0] in {"start", "rm"} for arguments, _ in calls))
+                self.assertEqual(result["diagnosis"]["category"], "cleanup_unconfirmed")
 
     @staticmethod
     def response(payload, returncode=0, reason=None):
@@ -120,14 +269,52 @@ class DockerBackendTests(unittest.TestCase):
         self.assertIn("--host", command)
         self.assertNotIn("tcp://attacker:2375", command)
 
-    def run_with_calls(self, cleanup_responses, execution=None, *, probe_responses=None, cancelled=None, deadline=None):
+    def run_with_calls(self, cleanup_responses, execution=None, *, probe_responses=None, cancelled=None, deadline=None, creation=None, inspection=None, state=None, runtime_receipt=True, backend=None):
         info, image = self.ready_responses()
         calls = []
         responses = list(probe_responses) if probe_responses is not None else [self.response(info), self.response([image])]
-        responses.extend([execution or ProcessResult(0, b"OK\n"), *cleanup_responses])
+        cleanup_responses = list(cleanup_responses)
+        labels = {}
+        inspections = 0
+        started = False
+        removed = False
+        workload = execution or ProcessResult(0, b"OK\n")
 
         def call(backend, config, *arguments, **options):
+            nonlocal inspections, started, removed
             calls.append((arguments, deepcopy(options)))
+            import app.execution.docker as docker_module
+            docker_module._DOCKER_METRICS.get()["docker_commands"] += 1
+            if arguments[0] == "create":
+                labels.update(dict(arguments[index + 1].split("=", 1) for index, item in enumerate(arguments) if item == "--label"))
+                return creation if creation is not None else ProcessResult(0, CONTAINER_ID.encode())
+            if arguments[0] == "version":
+                return ProcessResult(0, b'{"Version":"29.0.1"}')
+            if arguments[:2] == ("container", "inspect"):
+                inspections += 1
+                if creation is not None and (creation.reason is not None or creation.returncode != 0 or creation.output.strip() != CONTAINER_ID.encode()):
+                    return ProcessResult(1, b"not found")
+                if removed:
+                    return ProcessResult(1, b"not found")
+                if inspections == 1 and inspection is not None:
+                    return inspection
+                inspected = self.inspected_container()
+                inspected["Config"]["Labels"] = dict(labels)
+                if started:
+                    inspected["State"] = state or {"Status": "running" if workload.reason else "exited", "Running": bool(workload.reason), "OOMKilled": False, "ExitCode": workload.returncode if workload.returncode is not None and 0 <= workload.returncode <= 255 else 0, "Error": ""}
+                return self.response([inspected])
+            if arguments[0] in {"run", "start"}:
+                started = True
+                content = workload.output
+                if runtime_receipt and not content.startswith(RUNTIME_RESULT_PREFIX):
+                    content = RUNTIME_RECEIPT + content
+                return ProcessResult(workload.returncode, content, workload.reason)
+            if arguments[0] == "rm":
+                response = cleanup_responses.pop(0)
+                removed = response.reason is None and response.returncode == 0 or len(cleanup_responses) > 0
+                return response
+            if arguments[:2] == ("container", "ls"):
+                return cleanup_responses.pop(0) if cleanup_responses and removed else ProcessResult(0, b"")
             return responses.pop(0)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -135,8 +322,8 @@ class DockerBackendTests(unittest.TestCase):
             (root / "tests").mkdir()
             (root / "tests" / "test_example.py").write_text("fixture", encoding="utf-8")
             snapshot = capture_snapshot(root, ["tests"])
-            with patch.object(DockerBackend, "_call", new=call):
-                result = self.backend().run_tests(snapshot, {"paths": ["tests"], "start_directory": "tests", "pattern": "test*.py"}, cancelled=cancelled, deadline=deadline)
+            with patch.object(DockerBackend, "_call", new=call), patch("app.execution.docker.uuid4", return_value=SimpleNamespace(hex="c" * 32)):
+                result = (backend or self.backend()).run_tests(snapshot, {"paths": ["tests"], "start_directory": "tests", "pattern": "test*.py"}, cancelled=cancelled, deadline=deadline)
         return result, calls
 
     def test_run_probes_preserve_cancellation_and_deadline(self):
@@ -147,7 +334,7 @@ class DockerBackendTests(unittest.TestCase):
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(calls[0][0][0], "info")
         self.assertEqual(calls[1][0][:2], ("image", "inspect"))
-        for arguments, options in calls[:2]:
+        for arguments, options in calls[:6]:
             with self.subTest(probe=arguments):
                 self.assertIs(options.get("cancelled"), cancelled)
                 self.assertEqual(options.get("deadline"), deadline)
@@ -164,15 +351,16 @@ class DockerBackendTests(unittest.TestCase):
                     self.assertEqual(result["status"], status)
                     self.assertFalse(result["execution_enabled"])
                     self.assertEqual(result["error"]["code"], reason)
+                    self.assertIs(result["cleanup_confirmed"], True)
 
     def test_success_requires_cleanup_and_sends_only_captured_tar(self):
         result, calls = self.run_with_calls([ProcessResult(0, b"")])
         self.assertEqual(result["status"], "succeeded")
         self.assertTrue(result["cleanup_confirmed"])
-        execution, options = calls[2]
-        self.assertEqual(execution[0], "run")
+        execution, options = calls[5]
+        self.assertEqual(execution[0], "start")
         self.assertIn(b"workspace/tests/test_example.py", options["input_bytes"])
-        self.assertEqual(calls[3][0][:3], ("rm", "--force", "--volumes"))
+        self.assertEqual(calls[-1][0][:3], ("rm", "--force", "--volumes"))
 
     def test_unconfirmed_cleanup_never_reports_success_or_safe_failure(self):
         for execution in (ProcessResult(0, b"OK"), ProcessResult(-1, b"partial", "cancelled")):
@@ -180,10 +368,8 @@ class DockerBackendTests(unittest.TestCase):
             self.assertEqual(result["status"], "unknown")
             self.assertFalse(result["cleanup_confirmed"])
             self.assertEqual(result["error"]["code"], "cleanup_unconfirmed")
-            if execution.reason is None:
-                self.assertEqual(calls[4][0][:3], ("container", "ls", "--all"))
-            else:
-                self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[-1][0][:3], ("container", "ls", "--all"))
+            self.assertEqual(calls[-1][0][-1], "id=" + CONTAINER_ID)
 
     def test_absence_probe_confirms_cleanup_after_missing_container(self):
         result, _ = self.run_with_calls([ProcessResult(1, b"not found"), ProcessResult(0, b"")], ProcessResult(125, b"run rejected"))
@@ -191,13 +377,12 @@ class DockerBackendTests(unittest.TestCase):
         self.assertTrue(result["cleanup_confirmed"])
         self.assertEqual(result["exit_code"], 125)
 
-    def test_absence_probe_cannot_confirm_interrupted_daemon_request(self):
+    def test_full_id_absence_confirms_cleanup_after_attach_interruption(self):
         for reason in ("cancelled", "timeout", "output_limit", "spawn_failed", "read_failed"):
             with self.subTest(reason=reason):
                 result, _ = self.run_with_calls([ProcessResult(1, b"not found"), ProcessResult(0, b"")], ProcessResult(-1, b"partial", reason))
-                self.assertEqual(result["status"], "unknown")
-                self.assertFalse(result["cleanup_confirmed"])
-                self.assertEqual(result["error"]["code"], "cleanup_unconfirmed")
+                self.assertEqual(result["status"], "cancelled" if reason == "cancelled" else "unknown" if reason in {"spawn_failed", "read_failed"} else "failed")
+                self.assertTrue(result["cleanup_confirmed"])
 
     def test_cancel_and_output_limit_are_reported_after_cleanup(self):
         for reason, status in (("cancelled", "cancelled"), ("timeout", "failed"), ("output_limit", "failed")):
@@ -240,7 +425,8 @@ class DockerBackendTests(unittest.TestCase):
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w"):
             pass
-        bootstrap = BOOTSTRAP.replace("root=pathlib.Path('/workspace')", "root=pathlib.Path.cwd()")
+        probe = "print(" + repr(json.dumps(PROBE)) + "); raise SystemExit(0)"
+        bootstrap = BOOTSTRAP.replace("root=pathlib.Path('/workspace')", "root=pathlib.Path.cwd()").replace(repr(RUNTIME_PROBE), repr(probe))
         for expected_exit in (0, 1):
             with self.subTest(expected_exit=expected_exit), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -295,6 +481,78 @@ class DockerBackendTests(unittest.TestCase):
         result, _ = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(-1, output, "output_limit"))
         self.assertEqual(result["status"], "failed")
         self.assertIsNone(result["tests_run"])
+
+    def test_inline_probe_is_first_and_rejects_failure_before_reading_snapshot(self):
+        failed = {**PROBE, "checks": {**PROBE["checks"], "network_none": False}}
+        probe = "print(" + repr(json.dumps(failed)) + "); raise SystemExit(1)"
+        bootstrap = BOOTSTRAP.replace(repr(RUNTIME_PROBE), repr(probe)).replace("payload=sys.stdin.buffer.read(20*1024*1024+1)", "raise AssertionError('snapshot must not be read')")
+        process = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", bootstrap, "{}"], input=b"untrusted snapshot", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        self.assertEqual(process.returncode, 125)
+        self.assertTrue(process.stdout.startswith(RUNTIME_RESULT_PREFIX))
+        self.assertEqual(process.stderr, b"")
+        self.assertLess(BOOTSTRAP.index("exec("), BOOTSTRAP.index("payload=sys.stdin.buffer.read"))
+
+    def test_only_valid_first_line_runtime_receipt_grants_execution_evidence(self):
+        for content in (b"OK\n" + RUNTIME_RECEIPT, RUNTIME_RESULT_PREFIX + b"invalid\n", RUNTIME_RESULT_PREFIX + json.dumps({**PROBE, "checks": {**PROBE["checks"], "seccomp": 1}}).encode() + b"\n", b"CODEATLAS_TEST_RESULT={\"tests_run\":1}\n"):
+            with self.subTest(content=content):
+                result, _ = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(0, content), runtime_receipt=False)
+                self.assertEqual(result["status"], "unavailable")
+                self.assertEqual(result["error"]["code"], "runtime_isolation_unverified")
+                self.assertIsNone(result["tests_run"])
+
+    def test_control_receipt_has_separate_budget_and_metrics_count_one_container(self):
+        backend = DockerBackend(IMAGE, executable=sys.executable, max_output_bytes=64)
+        result, calls = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(0, b"x" * 64), backend=backend)
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["output"], "x" * 64)
+        self.assertEqual(calls[5][1]["max_output_bytes"], 64 + CONTROL_OUTPUT_BYTES)
+        self.assertEqual(result["metrics"]["containers_created"], 1)
+        self.assertEqual(result["metrics"]["docker_commands"], 9)
+        self.assertGreater(result["metrics"]["snapshot_bytes"], 0)
+        self.assertEqual(sum(arguments[0] == "create" for arguments, _ in calls), 1)
+        self.assertFalse(any(arguments[0] == "run" for arguments, _ in calls))
+        over, _ = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(0, b"x" * 65), backend=backend)
+        self.assertEqual(over["error"]["code"], "output_limit")
+        self.assertEqual(len(over["output"]), 64)
+
+    def test_latest_exit_state_distinguishes_oom_and_backend_disconnect(self):
+        for oom, status, category, code in ((True, "failed", "oom", 137), (False, "failed", "test_failed", 137), (False, "unknown", "backend_disconnected", 0)):
+            state = {"Status": "exited", "ExitCode": code, "OOMKilled": oom, "Error": "secret daemon diagnostic"}
+            with self.subTest(oom=oom, code=code):
+                result, _ = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(137, b"failure"), state=state)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["diagnosis"]["category"], category)
+                self.assertEqual(result["diagnosis"]["oom_killed"], oom)
+                self.assertIs(result["diagnosis"]["state_error"], True)
+                self.assertNotIn("secret daemon diagnostic", json.dumps(result))
+
+    def test_timeout_and_cancel_take_priority_over_exit_zero_with_independent_cleanup_budget(self):
+        state = {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}
+        for reason in ("timeout", "cancelled"):
+            with self.subTest(reason=reason):
+                result, calls = self.run_with_calls([ProcessResult(0, b"")], ProcessResult(0, b"done", reason), state=state, cancelled=lambda: False, deadline=12345.0)
+                self.assertEqual(result["error"]["code"], reason)
+                self.assertIsNone(result["tests_run"])
+                self.assertTrue(result["cleanup_confirmed"])
+                for arguments, options in calls[6:]:
+                    self.assertNotIn("cancelled", options)
+                    self.assertGreater(options["deadline"], 12345.0)
+                self.assertLess(calls[6][1]["deadline"], calls[-1][1]["deadline"])
+                self.assertEqual(len({options["deadline"] for _, options in calls[7:]}), 1)
+
+    def test_creation_resource_is_registered_before_create_and_id_persisted(self):
+        recorded = []
+        context = ExecutionContext("d" * 64, "operation-one", "session-one", lambda resource: recorded.append(deepcopy(resource)))
+        with execution_context(context):
+            result, calls = self.run_with_calls([ProcessResult(0, b"")])
+        self.assertEqual(result["status"], "succeeded")
+        self.assertIsNone(recorded[0]["container_id"])
+        self.assertEqual(recorded[1]["container_id"], CONTAINER_ID)
+        self.assertEqual(recorded[0]["labels"], recorded[1]["labels"])
+        self.assertEqual(recorded[0]["labels"]["codeatlas.owner"], "d" * 64)
+        creation = calls[3][0]
+        self.assertIn("codeatlas.operation=operation-one", creation)
+        self.assertIn("codeatlas.session=session-one", creation)
 
 
 if __name__ == "__main__":

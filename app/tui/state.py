@@ -2,8 +2,10 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import math
+import time
 
 from app.tui.text import safe_text
+from app.tui.architecture import ArchitectureBrowser
 
 
 _CONFIG_VIEWS = frozenset({"model_name", "model_configured", "persistence", "budgets"})
@@ -70,6 +72,7 @@ class TerminalState:
     views: ViewCache = field(default_factory=ViewCache)
     transcript_truncated: bool = False
     busy: bool = False
+    busy_started_at: float | None = None
     welcome: bool = True
     turns: int = 0
     session_id: str | None = None
@@ -89,7 +92,11 @@ class TerminalState:
     closing: bool = False
     follow: bool = True
     expanded: set = field(default_factory=set)
+    metrics_expanded: bool = False
+    pending_messages: list[dict[str, str]] = field(default_factory=list)
+    queue_paused: str = ""
     _assistant: Entry | None = None
+    architecture: ArchitectureBrowser = field(default_factory=ArchitectureBrowser)
 
     def __post_init__(self):
         if not isinstance(self.views, ViewCache):
@@ -118,8 +125,13 @@ class TerminalState:
     def apply(self, event):
         event = {**event, "timestamp": _event_timestamp(event)}
         kind = event.get("type", "")
+        if kind == "queue_updated":
+            self.pending_messages = event["messages"]
+            self.queue_paused = event.get("paused", "")
+            return
         if kind == "turn_started":
             self.busy, self.welcome, self.error = True, False, ""
+            self.busy_started_at, self.notice = time.monotonic(), ""
             self.entries.append(Entry("user", safe_text(event["prompt"])))
             self._assistant = None
         elif kind == "model_started":
@@ -148,7 +160,10 @@ class TerminalState:
             key = event.get("call_id") or event.get("span_id") or kind
             detail = self.details.setdefault(key, {})
             if kind == "process_output":
-                detail["process_output"] = (detail.get("process_output", "") + safe_text(event.get("text", "")))[-24000:]
+                output = detail.get("process_output", "") + safe_text(event.get("text", ""))
+                detail["process_output"] = output[-24000:]
+                if len(output) > 24000:
+                    detail["process_output_truncated"] = True
             else:
                 detail[kind] = dict(event)
             self.details.move_to_end(key)
@@ -159,10 +174,20 @@ class TerminalState:
             self.notice = "等待审批：查看完整提案后输入 approve 和完整操作 ID"
         elif kind == "approval_closed":
             self.approval = None
+            if self.notice == "等待审批：查看完整提案后输入 approve 和完整操作 ID":
+                self.notice = ""
+        elif kind == "approval_response":
+            rejected = event.get("decision") == "denied"
+            self.notice = "已拒绝操作" if rejected else "已提交批准，等待实际执行结果"
+            reason = safe_text(event.get("reason", ""))
+            if rejected:
+                self.entries.append(Entry("assistant", "已拒绝操作" + ("：" + reason if reason else "。")))
         elif kind == "run_finished":
             self.last_run = _run_summary(event)
+            self.views.pop("activity", None)
         elif kind == "turn_completed":
             self.busy = False
+            self.busy_started_at = None
             self.turns = event.get("turns", self.turns + 1)
             self.status = event.get("status", "unknown")
             self.session_id = event.get("session_id", self.session_id)
@@ -175,6 +200,7 @@ class TerminalState:
             self.notice = self.status
             self.approval = None
         elif kind == "operation_completed":
+            self.busy, self.busy_started_at = False, None
             self.status = event.get("status", "unknown")
             self.operation_session_id = event.get("operation_session_id", self.operation_session_id)
             self.error = safe_text(event.get("error_code", "") or "")
@@ -186,12 +212,14 @@ class TerminalState:
                 self.backend_status = event["data"]
             self.notice = "检查完成；显示实际采集时间" + ("；较早检查缓存已淘汰，可重新打开采集" if self.views.last_evicted else "")
         elif kind == "conversation":
+            self.busy, self.busy_started_at = False, None
             self.session_status = event.get("session_status", "unknown")
             self.backend_status = event.get("backend_status", self.backend_status)
             self.entries.clear()
             self.events.clear()
             self.details.clear()
             self.expanded.clear()
+            self.metrics_expanded = False
             self.views = ViewCache((key, value) for key, value in self.views.items() if key in _CONFIG_VIEWS)
             self.transcript_truncated = False
             self.completion_report = event.get("completion_report")
@@ -213,6 +241,7 @@ class TerminalState:
             elif event.get("error_code") == "persistence_error":
                 self.session_status = "save_failed"
             self.busy = False
+            self.busy_started_at = None
             if self.status not in {"unknown", "conflict"}:
                 self.status = event.get("status", "error")
             self.operation_session_id = event.get("operation_session_id") or self.operation_session_id
@@ -220,7 +249,7 @@ class TerminalState:
             self.notice = safe_text(event.get("message", self.error))
         elif kind == "notice":
             self.notice = safe_text(event.get("message", ""))
-        if kind in {"turn_started", "model_delta", "tool_started", "turn_completed", "conversation"}:
+        if kind in {"turn_started", "model_delta", "tool_started", "turn_completed", "conversation", "approval_response"}:
             self._trim_entries()
         if kind not in {"model_delta", "tool_arguments", "tool_result", "process_output", "view_loaded", "conversation"}:
             self.events.append(dict(event))

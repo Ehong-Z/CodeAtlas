@@ -6,9 +6,9 @@ import unittest
 
 from app.execution.backend import UnavailableBackend
 from app.execution.gate import ExecutionGate
-from app.harness.runner import run_task
+from app.agent.runner import run_task
 from app.policy.authorization import AuthorizationContext
-from app.runtime.model import FakeModel
+from tests.fake_model import FakeModel
 from app.tools.controlled import ControlledToolRegistry
 
 
@@ -45,7 +45,7 @@ class RunOwnershipTests(unittest.TestCase):
         response = {"choices": [{"message": {"role": "assistant", "content": "stopped"}, "finish_reason": "stop"}]}
 
         class WaitingModel:
-            def complete(self, messages):
+            def complete(self, messages, tools=None):
                 entered.set()
                 if not release.wait(timeout=5):
                     raise RuntimeError("model fixture timed out")

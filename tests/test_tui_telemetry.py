@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 
 from app.execution.process import observe_processes, run_bounded_process
-from app.harness.persistence import SQLiteStore
-from app.runtime.chat import ChatRunner
-from app.runtime.model import FakeModel, OpenAICompatibleModel
+from app.agent.persistence import SQLiteStore
+from app.agent.chat import ChatRunner
+from tests.fake_model import FakeModel
+from app.models.model import OpenAICompatibleModel
 from tests.test_chat_runtime import call, response
 
 

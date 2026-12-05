@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from app.cli.codeatlas import main
 from app.execution.backend import ExecutionBackend, UnavailableBackend
-from app.harness.persistence import PersistenceError
+from app.agent.persistence import PersistenceError
 
 
 class FixtureBackend(ExecutionBackend):
@@ -24,7 +24,7 @@ class FixtureBackend(ExecutionBackend):
         return {"name": "test-double", "network": "none"}
 
     def check(self):
-        return {"status": "ready"}
+        return {"status": "ready", "cleanup_confirmed": True}
 
     def run_tests(self, snapshot, arguments, *, cancelled=None, deadline=None):
         self.calls += 1
@@ -86,11 +86,9 @@ class Phase5aCliContractTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assert_envelope(lines[0])
         self.assertEqual(lines[0]["command"], "check")
-        self.assertEqual(lines[0]["stage"], "5C")
-        self.assertEqual(lines[0]["cli_contract_stage"], "5A")
         self.assertTrue(lines[0]["recovery_supported"])
         self.assertFalse(lines[0]["non_interactive"]["implicit_approval"])
-        self.assertEqual(lines[0]["supported_commands"], ["check", "demo", "chat", "sessions", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile"])
+        self.assertEqual(lines[0]["supported_commands"], ["check", "chat", "memory", "sessions", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile", "cleanup_container"])
         self.assertEqual(lines[-1]["cli_exit_code"], code)
 
     def test_noninteractive_patch_is_preview_only_and_jsonl(self):
@@ -189,11 +187,15 @@ class Phase5aCliContractTests(unittest.TestCase):
             ({"status": "unknown", "error": {"code": "execution_outcome_unknown"}}, 1, "unknown"),
             ({"status": "failed", "error": {"code": "timeout"}}, 1, "budget_exhausted"),
         )
-        for result, expected_code, expected_outcome in cases:
+        for index, (result, expected_code, expected_outcome) in enumerate(cases):
             with self.subTest(result=result):
+                self.workspace = self.root / f"workspace-{index}"
+                self.workspace.mkdir()
+                self.target = self.workspace / "module.py"
+                (self.workspace / "tests").mkdir()
                 self.target.write_text("value = 1\n", encoding="utf-8")
                 self.plan.write_text(json.dumps({"changes": [{"path": "module.py", "base_sha256": hashlib.sha256(self.target.read_bytes()).hexdigest(), "content": "value = 2\n"}]}), encoding="utf-8")
-                backend = FixtureBackend({**result, "exit_code": 1, "cleanup_confirmed": False, "tests_run": 1})
+                backend = FixtureBackend({**result, "exit_code": 1, "cleanup_confirmed": result["status"] != "unknown", "tests_run": 1})
                 stdout = io.StringIO()
                 stderr = io.StringIO()
                 stderr.isatty = lambda: True
@@ -219,7 +221,7 @@ class Phase5aCliContractTests(unittest.TestCase):
         self.assertNotEqual(first[-1]["invocation_id"], second[-1]["invocation_id"])
 
     def test_close_failure_replaces_success_with_single_persistence_error(self):
-        from app.harness.persistence import SQLiteStore
+        from app.agent.persistence import SQLiteStore
         state = self.root / "state"
         store = SQLiteStore(state, workspace=self.workspace)
         original_close = store.close
@@ -229,7 +231,7 @@ class Phase5aCliContractTests(unittest.TestCase):
             raise PersistenceError("private close failure")
 
         with patch("app.cli.codeatlas.SQLiteStore", return_value=store), patch.object(store, "close", side_effect=close_then_fail):
-            code, lines, _ = self.invoke("--check", state_dir=state)
+            code, lines, _ = self.invoke("--sessions", state_dir=state)
         self.assertEqual(code, 2)
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[-1]["status"], "error")
@@ -249,7 +251,7 @@ class Phase5aCliContractTests(unittest.TestCase):
 
     def test_reconcile_cancelled_unchanged_is_completed_outcome(self):
         state, session_id, operation_id = self.make_persisted_proposal()
-        with patch("app.harness.recovery.RecoveryManager._workspace_check", return_value="unchanged"):
+        with patch("app.agent.recovery.RecoveryManager._workspace_check", return_value="unchanged"):
             self.invoke("--resume", session_id, state_dir=state)
             code, lines, _ = self.invoke("--reconcile", session_id, operation_id, state_dir=state)
         self.assertEqual(code, 0)
@@ -260,7 +262,7 @@ class Phase5aCliContractTests(unittest.TestCase):
 
     def test_reconcile_cancelled_changed_is_conflict_outcome(self):
         state, session_id, operation_id = self.make_persisted_proposal()
-        with patch("app.harness.recovery.RecoveryManager._workspace_check", return_value="changed"):
+        with patch("app.agent.recovery.RecoveryManager._workspace_check", return_value="changed"):
             self.invoke("--resume", session_id, state_dir=state)
             code, lines, _ = self.invoke("--reconcile", session_id, operation_id, state_dir=state)
         self.assertEqual(code, 1)
@@ -271,7 +273,7 @@ class Phase5aCliContractTests(unittest.TestCase):
 
     def test_reconcile_cancelled_unavailable_is_incomplete_outcome(self):
         state, session_id, operation_id = self.make_persisted_proposal()
-        with patch("app.harness.recovery.RecoveryManager._workspace_check", return_value="unavailable"):
+        with patch("app.agent.recovery.RecoveryManager._workspace_check", return_value="unavailable"):
             self.invoke("--resume", session_id, state_dir=state)
             code, lines, _ = self.invoke("--reconcile", session_id, operation_id, state_dir=state)
         self.assertEqual(code, 1)
@@ -281,7 +283,7 @@ class Phase5aCliContractTests(unittest.TestCase):
         self.assertEqual(lines[-1]["cli_exit_code"], code)
 
     def test_reconcile_executing_operation_is_unknown_without_replay(self):
-        from app.harness.persistence import SQLiteStore
+        from app.agent.persistence import SQLiteStore
         state, session_id, operation_id = self.make_persisted_proposal()
         with SQLiteStore(state, workspace=self.workspace) as store:
             store._connection.execute("UPDATE operations SET status='executing' WHERE operation_id=?", (operation_id,))

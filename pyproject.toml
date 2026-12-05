@@ -4,22 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codeatlas"
-version = "0.5.0"
+version = "0.7.0rc1"
 description = "CodeAtlas local coding agent with controlled tools and approvals"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "app/tui/assets/LICENSE-*.txt", "app/tui/assets/THIRD_PARTY_NOTICES.txt"]
 requires-python = ">=3.12"
-dependencies = ["prompt_toolkit>=3.0.52,<4"]
+dependencies = ["prompt_toolkit>=3.0.52,<4", "PyYAML>=6,<7", "keyring>=25.6,<26; sys_platform != 'win32'"]
 
 [project.scripts]
 codeatlas = "app.cli.codeatlas:main"
 coding-agent = "app.cli.codeatlas:main"
-codeatlas-web = "app.web.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["app*"]
 
 [tool.setuptools.package-data]
-"app.web" = ["static/index.html", "static/assets/*", "static/THIRD_PARTY_NOTICES.txt", "static/licenses/*"]
 "app.tui" = ["assets/*.json", "assets/*.txt"]
 
 [tool.ruff]

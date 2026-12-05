@@ -44,8 +44,8 @@ class Phase2CliTests(unittest.TestCase):
             self.assertEqual(results[-1]["status"], "denied")
 
     def test_backend_check_reports_unavailable_without_fallback(self):
-        with patch("app.cli.codeatlas.configured_backend", return_value=UnavailableBackend()):
-            code, results = self.capture(["--backend-check"])
+        with tempfile.TemporaryDirectory() as directory, patch("app.cli.codeatlas.configured_backend", return_value=UnavailableBackend()):
+            code, results = self.capture(["--workspace", directory, "--backend-check"])
         self.assertEqual(code, 1)
         self.assertEqual(results[0]["status"], "unavailable")
         self.assertFalse(results[0]["execution_enabled"])

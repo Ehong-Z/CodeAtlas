@@ -106,7 +106,7 @@ def resolve_workspace_root(value):
     _, tail = ntpath.splitdrive(raw)
     if ":" in tail:
         raise PathPolicyError("invalid_path", "工作区路径不能包含 ADS 冒号。")
-    if raw.startswith(("/", "\\")) and not ntpath.isabs(raw):
+    if raw.startswith(("/", "\\")) and not Path(raw).is_absolute():
         raise PathPolicyError("invalid_path", "跨平台根路径默认拒绝。")
     try:
         path = Path(raw).expanduser()

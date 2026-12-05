@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from app.runtime import redaction
+from app.models import redaction
 
 
 class RedactionTests(unittest.TestCase):

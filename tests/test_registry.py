@@ -2,13 +2,47 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from app.core.observability import EventRecorder
 from app.tools.registry import ReadOnlyToolRegistry
+from app.tools.spec import ToolRegistryError, ToolSpec
 
 
 class RegistryTests(unittest.TestCase):
+    def test_extra_tools_reject_duplicates_incomplete_boundaries_and_bad_arguments(self):
+        spec = ToolSpec(name="lookup", description="lookup", parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+                        execute=lambda args: {"status": "ok", "query": args["query"]},
+                        read_scope="workspace", write_scope="none", network="none", credentials="none", cleanup="not_required")
+        with tempfile.TemporaryDirectory() as directory:
+            for tools in ((spec, spec), (replace(spec, name="read_file"),), (replace(spec, read_scope="undeclared"),)):
+                with self.subTest(tools=tools), self.assertRaises(ToolRegistryError):
+                    ReadOnlyToolRegistry(directory, extra_tools=tools)
+            registry = ReadOnlyToolRegistry(directory, extra_tools=(spec,))
+            self.assertEqual(registry.execute("lookup", {"query": "config"}), {"status": "ok", "query": "config"})
+            self.assertEqual(registry.execute("lookup", {"other": "config"})["status"], "denied")
+            registry._specs["lookup"] = replace(spec, network="internet")
+            self.assertEqual(registry.execute("lookup", {"query": "config"})["error"]["code"], "execution_domain_denied")
+
+    def test_tool_not_registered_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ReadOnlyToolRegistry(directory)
+            with patch("app.tools.registry.list_files") as operation:
+                self.assertEqual(registry.execute("unregistered", {})["error"]["code"], "unknown_tool")
+            operation.assert_not_called()
+
+    def test_execution_domain_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = ReadOnlyToolRegistry(directory)
+            for boundary, value in (("execution_domain", "container"), ("write_scope", "workspace"), ("network", "internet"), ("credentials", "api_key"), ("cleanup", "unknown")):
+                with self.subTest(boundary=boundary), patch("app.tools.registry.list_files") as operation:
+                    original = registry._specs["list_files"]
+                    registry._specs["list_files"] = replace(original, **{boundary: value})
+                    self.assertEqual(registry.execute("list_files", {})["error"]["code"], "execution_domain_denied")
+                    registry._specs["list_files"] = original
+                    operation.assert_not_called()
+
     def test_read_file_explicit_size_cannot_bypass_output_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "large.txt").write_text("visible" * 1000, encoding="utf-8")

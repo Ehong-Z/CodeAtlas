@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from app.core.config import CodeAtlasConfig
 from app.execution.backend import UnavailableBackend
-from app.harness.persistence import SQLiteStore
+from app.agent.persistence import SQLiteStore
 from app.tui.controller import TuiController
 from app.tui.state import TerminalState
 from app.tui.startup_status import startup_labels
@@ -63,7 +63,7 @@ class StartupStatusTests(unittest.TestCase):
             text = ui._welcome(120, 40)
             self.assertIn("模型  未配置", text)
             self.assertIn("会话  内存模式", text)
-            self.assertIn("执行环境  不可用 · 未配置", text)
+            self.assertIn("执行  不可用 · 未配置", text)
             self.assertNotIn("示例", text)
             self.assertNotIn("Docker", text)
 

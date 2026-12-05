@@ -4,9 +4,9 @@ import json
 import unittest
 from urllib.error import HTTPError, URLError
 
-from app.runtime.messages import checked_messages, parse_response
-from app.runtime.model import ModelConfigurationError, ModelError
-from app.runtime.native_models import AnthropicMessagesModel, GeminiModel
+from app.models.messages import checked_messages, parse_response
+from app.models.model import ModelConfigurationError, ModelError
+from app.models.native_models import AnthropicMessagesModel, GeminiModel
 
 
 MESSAGES = [{"role": "system", "content": "Be helpful"}, {"role": "user", "content": "Read main.py"}]

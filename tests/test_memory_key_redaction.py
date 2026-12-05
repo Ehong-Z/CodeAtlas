@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from app.runtime import redaction
+from app.models import redaction
 
 
 class MemoryKeyRedactionTests(unittest.TestCase):

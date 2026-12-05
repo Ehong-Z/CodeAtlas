@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from app.tools.search import search_text
 
@@ -23,6 +24,44 @@ class SearchToolTests(unittest.TestCase):
 
     def tearDown(self):
         self.tempdir.cleanup()
+
+    def _search_breadth_first_fixture(self, **options):
+        root = self.root / "tree"
+        (root / "a" / "deep").mkdir(parents=True)
+        (root / "b").mkdir()
+        for name in ("a/deep/hit.txt", "b/hit.txt"):
+            (root / name).write_text("needle\n", encoding="utf-8")
+        scandir = os.scandir
+        visited = []
+
+        def ordered_scandir(path):
+            # Fix only filesystem enumeration order so FIFO and LIFO differ reliably.
+            visited.append(Path(path).relative_to(root).as_posix())
+            with scandir(path) as entries:
+                iterator = MagicMock()
+                iterator.__iter__.return_value = iter(sorted(entries, key=lambda entry: entry.name))
+                return iterator
+
+        with patch("app.tools.search.os.scandir", side_effect=ordered_scandir):
+            return search_text(root, "needle", **options), visited
+
+    def test_search_preserves_breadth_first_directory_order(self):
+        result, visited = self._search_breadth_first_fixture()
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([item["path"] for item in result["matches"]], ["b/hit.txt", "a/deep/hit.txt"])
+        self.assertEqual(result["files_scanned"], 2)
+        self.assertFalse(result["truncated"])
+        self.assertEqual(visited, [".", "a", "b", "a/deep"])
+
+    def test_search_file_budget_preserves_breadth_first_result(self):
+        result, visited = self._search_breadth_first_fixture(max_files=1)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([item["path"] for item in result["matches"]], ["b/hit.txt"])
+        self.assertEqual(result["files_scanned"], 1)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(visited, [".", "a", "b"])
 
     def test_search_is_literal_and_skips_sensitive_or_internal_files(self):
         result = search_text(self.root, ".*")

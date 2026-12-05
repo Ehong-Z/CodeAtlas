@@ -156,7 +156,9 @@ def _terminal_summary(event: Mapping[str, object]) -> list[str]:
         if len(unverified) > 8:
             values += ",..."
         parts.append(f"unverified={values}")
-    if event.get("requires_reconciliation"):
+    if event.get("requires_confirmation"):
+        parts.append("next=confirm-cleanup")
+    elif event.get("requires_reconciliation"):
         parts.append("next=reconcile")
     elif str(event.get("outcome") or "") == "awaiting_approval":
         parts.append("next=approve")
@@ -166,6 +168,16 @@ def _terminal_summary(event: Mapping[str, object]) -> list[str]:
         value = event.get(key)
         if value is not None:
             parts.append(f"{key}={_safe_text(value)}")
+    diagnosis = event.get("diagnosis")
+    if isinstance(diagnosis, Mapping):
+        parts.append("diagnosis=" + _safe_text(diagnosis.get("category", "unknown")))
+        if diagnosis.get("oom_killed") is True:
+            parts.append("oom_killed=true")
+    metrics = event.get("metrics")
+    if isinstance(metrics, Mapping):
+        for key in ("duration_ms", "containers_created", "docker_commands", "snapshot_bytes"):
+            if metrics.get(key) is not None:
+                parts.append(f"{key}={_safe_text(metrics[key])}")
     return parts
 
 
@@ -229,6 +241,20 @@ def format_event(event: Mapping[str, object]) -> str:
     parts.extend(_paths(event))
     parts.extend(_terminal_summary(event))
     lines = [_bounded(" ".join(parts), _MAX_EVENT_CHARS)]
+    resource = event.get("resource")
+    if isinstance(resource, Mapping):
+        for key in ("container_id", "name", "image"):
+            if resource.get(key):
+                lines.append(f"{key}={_safe_text(resource[key])}")
+    if event.get("requires_confirmation") and event.get("confirmation"):
+        lines.append("同一工作区和状态目录确认：--cleanup-container " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")) + " --confirm-cleanup " + _safe_text(event["confirmation"]))
+    if event.get("status") == "abandoned" and event.get("cleanup_confirmed") is True and event.get("requires_reconciliation") is False:
+        lines.append("容器清理已确认；原操作结果仍未知。新请求需要重新审批。")
+    if event.get("next_action") == "reconcile":
+        lines.append("完成清理登记：--reconcile " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")))
+    cleanup_arguments = event.get("cleanup_preview_arguments")
+    if isinstance(cleanup_arguments, (list, tuple)):
+        lines.append("预览遗留容器：" + " ".join(_safe_text(argument) for argument in cleanup_arguments))
     lines.extend(_diff_summary(event))
     return _bounded("\n".join(lines), _MAX_EVENT_CHARS)
 

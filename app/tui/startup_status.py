@@ -1,6 +1,22 @@
 """Plain startup labels shared by the terminal and read-only design snapshots."""
 
-from app.tui.text import safe_text
+from app.tui.text import safe_text, fit, cell_width
+
+
+def footer_line(workspace, model, width):
+    width = max(0, width - 2)
+    model = safe_text(model).split("\n", 1)[0]
+    model_width = max(1, width // 2)
+    if cell_width(model) > model_width:
+        name, separator, status = model.rpartition(" · ")
+        suffix = separator + status if separator and cell_width(separator + status) < model_width else ""
+        model = fit(name if suffix else model, model_width - cell_width(suffix) - 1, pad=False) + "…" + suffix
+    path_width = max(0, width - cell_width(model) - 2)
+    path = safe_text(workspace).split("\n", 1)[0]
+    if cell_width(path) > path_width:
+        path = fit(path, path_width - 1, pad=False) + "…" if path_width else ""
+    line = path + " " * max(0, width - cell_width(path) - cell_width(model)) + model
+    return fit(" " + line, width + 2)
 
 
 def startup_labels(*, model_name=None, model_configured=False, model_status=None,
@@ -36,9 +52,17 @@ def startup_labels(*, model_name=None, model_configured=False, model_status=None
         error = backend.get("error")
         code = error.get("code") if isinstance(error, dict) else None
         reason = {"docker_not_installed": "未安装", "isolation_unavailable": "未配置",
+                  "powershell7_not_installed": "未安装 PowerShell 7", "shell_probe_failed": "Shell 检测失败", "shell_unavailable": "Shell 不可用",
                   "backend_unavailable": "未配置", "backend_check_failed": "检测失败"}.get(code or "")
         if reason:
             execution += " · " + reason
-        if name:
+        if name == "local":
+            label = "本机 " + safe_text(identity.get("shell") or "Shell")
+            if identity.get("version"):
+                label += " " + safe_text(identity["version"])
+            execution = label + " · " + execution
+            if status == "ready":
+                execution += " · 逐条确认"
+        elif name:
             execution = ("Docker" if name == "docker-linux-v1" else safe_text(name)) + " · " + execution
     return {"model": model, "session": session, "execution": execution}

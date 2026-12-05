@@ -39,11 +39,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(payload["status"], "denied")
 
-    def test_demo_is_explicitly_incomplete(self):
+    def test_demo_is_not_a_product_entrypoint(self):
         code, payload = self.capture("--demo")
-        self.assertEqual(code, 1)
-        self.assertEqual(payload["status"], "incomplete")
-        self.assertFalse(payload["is_complete"])
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "invalid_arguments")
 
     def test_invalid_workspace_is_argument_error(self):
         code, payload = self.capture("--check", "--workspace", "C:\\path-that-does-not-exist")

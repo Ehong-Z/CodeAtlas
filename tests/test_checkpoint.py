@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from app.execution.snapshot import CapturedWorkspace, capture_snapshot
-from app.harness.checkpoint import build_checkpoint
+from app.agent.checkpoint import build_checkpoint
 
 
 class CheckpointTests(unittest.TestCase):

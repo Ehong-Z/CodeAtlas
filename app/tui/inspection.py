@@ -5,11 +5,13 @@ from __future__ import annotations
 import ast
 from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import islice
 import math
 from pathlib import Path
 import time
 
-from app.harness.persistence import PersistenceError
+from app.agent.persistence import PersistenceError
+from app.core.workspace_recovery import WorkspaceRecoveryRegistry
 from app.policy.paths import PathPolicyError, resolve_workspace_path, resolve_workspace_root
 from app.tools.filesystem import list_files, read_file
 from app.tools.git_history import conflict_patch_draft, git_conflicts, git_history
@@ -40,11 +42,10 @@ def _bounded(value, *, text_limit=4000, item_limit=100, depth=0):
     if value is None or isinstance(value, (bool, int, float)):
         return value, False
     if isinstance(value, (list, tuple, dict)):
-        items = list(value.items()) if isinstance(value, dict) else list(enumerate(value))
         maximum = 64 if isinstance(value, dict) else item_limit
-        truncated = len(items) > maximum
+        truncated = len(value) > maximum
         result: dict[str, object] | list[object] = {} if isinstance(value, dict) else []
-        for key, item in items[:maximum]:
+        for key, item in islice(value.items() if isinstance(value, dict) else enumerate(value), maximum):
             bounded, shortened = _bounded(item, text_limit=text_limit, item_limit=item_limit, depth=depth + 1)
             truncated |= shortened
             if isinstance(result, dict):
@@ -136,13 +137,16 @@ class InspectionService:
         try:
             identity, shortened = _bounded(self.backend.identity(), text_limit=512, item_limit=32)
             if check:
-                checked, truncated = _bounded(self.backend.check(), text_limit=2000, item_limit=64)
+                checked, truncated = _bounded(WorkspaceRecoveryRegistry(self.workspace).check_backend(self.backend), text_limit=2000, item_limit=64)
+                identity, shortened = _bounded(self.backend.identity(), text_limit=512, item_limit=32)
                 if self.cancelled():
                     return _stamp(_error("cancelled", "cancelled"), "execution_backend")
                 self._last_backend_check = _stamp({**checked, "identity": identity, "checked": True, "truncated": shortened or truncated}, "execution_backend")
             if self._last_backend_check is not None:
                 return deepcopy(self._last_backend_check)
             return _stamp({"status": "unchecked", "identity": identity, "checked": False, "truncated": shortened}, "execution_backend")
+        except PersistenceError as error:
+            return _stamp({**_error(getattr(error, "code", "persistence_error"), "unknown"), "checked": check, "requires_reconciliation": True}, "execution_backend")
         except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             return _stamp({**_error("backend_check_failed", "unavailable"), "checked": check}, "execution_backend")
 

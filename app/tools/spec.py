@@ -2,6 +2,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from collections.abc import Callable
 
+READ_ONLY_BOUNDARY = ("host_read_only", "workspace", "none", "none", "none", "none", "not_required")
+CONTROLLED_BOUNDARIES = {
+    "run_command": ("execution_gate", "host_user", "host_user", "inherited", "local_except_model_keys", "explicit_local", "process_tree_terminated"),
+    "propose_patch": ("execution_gate", "workspace", "workspace_existing_text", "none", "none", "explicit_local", "partial_outcome_unknown"),
+    "run_tests": ("execution_gate", "workspace_snapshot", "container_tmpfs", "none", "none", "explicit_local", "container_removed"),
+}
 
 class ToolRegistryError(ValueError):
     pass
@@ -44,6 +50,14 @@ class ToolSpec:
     execution_domain: str = "host_read_only"
     approval: str = "none"
     output_contract: str = "codeatlas-tool-result/v1"
+    read_scope: str = "undeclared"
+    write_scope: str = "undeclared"
+    network: str = "undeclared"
+    credentials: str = "undeclared"
+    cleanup: str = "undeclared"
+
+    def boundary(self):
+        return (self.execution_domain, self.read_scope, self.write_scope, self.network, self.credentials, self.approval, self.cleanup)
 
     def schema(self):
         return {"name": self.name, "description": self.description, "parameters": deepcopy(self.parameters)}

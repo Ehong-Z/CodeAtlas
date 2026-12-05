@@ -7,8 +7,6 @@ from app.policy.paths import resolve_workspace_root
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_ROOT = PROJECT_ROOT / "data"
-ARTIFACT_ROOT = PROJECT_ROOT / ".codeatlas"
 
 
 def _user_directory(environ, variable, fallback):

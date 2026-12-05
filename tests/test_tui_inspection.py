@@ -41,14 +41,14 @@ class _Backend:
 
     def check(self):
         self.checks += 1
-        return {"status": "ready"}
+        return {"status": "ready", "cleanup_confirmed": True}
 
 
 class InspectionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="codeatlas-tui-inspection-")
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         self.service = InspectionService(self.root)
 
     def test_directory_is_lazy_and_file_preview_obeys_policy(self):
@@ -210,7 +210,9 @@ class InspectionTests(unittest.TestCase):
         with patch.object(backend, "check", side_effect=RuntimeError("fixture failed")):
             result = service.backend_status(check=True)
         self.assertTrue(result["checked"])
-        self.assertEqual(result["error"]["code"], "backend_check_failed")
+        self.assertEqual(result["error"]["code"], "backend_check_outcome_unknown")
+        self.assertEqual(result["status"], "unknown")
+        self.assertTrue(result["requires_reconciliation"])
 
     def test_inspection_requires_bounded_store_api(self):
         class UnboundedStore:

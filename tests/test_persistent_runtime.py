@@ -11,16 +11,16 @@ from uuid import uuid4
 from app.core.observability import EventRecorder
 from app.execution.backend import UnavailableBackend
 from app.execution.gate import ExecutionGate
-from app.harness.runner import run_task
-from app.harness.session import SessionRecord
+from app.agent.runner import run_task
+from app.agent.session import SessionRecord
 from app.policy.authorization import AuthorizationContext
-from app.runtime.model import FakeModel
+from tests.fake_model import FakeModel
 from app.tools.controlled import ControlledToolRegistry
 
 
 class PersistentRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.module = importlib.import_module("app.harness.persistence")
+        self.module = importlib.import_module("app.agent.persistence")
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.parent = Path(self.directory.name)

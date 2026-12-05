@@ -34,7 +34,7 @@ class FixtureBackend(ExecutionBackend):
         return {"name": "test-double", "network": "none"}
 
     def check(self):
-        return {"status": "ready"}
+        return {"status": "ready", "cleanup_confirmed": True}
 
     def run_tests(self, snapshot, arguments, *, cancelled=None, deadline=None):
         self.calls += 1
@@ -45,7 +45,7 @@ class Phase5cCliTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         self.workspace = self.root / "workspace"
         self.workspace.mkdir()
         self.target = self.workspace / "module.py"
@@ -305,14 +305,22 @@ class Phase5cCliTests(unittest.TestCase):
         executable_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
         venv_python = executable_dir / ("python.exe" if os.name == "nt" else "python")
         script = executable_dir / ("codeatlas.exe" if os.name == "nt" else "codeatlas")
+        install_command = [str(venv_python), "-m", "pip", "--isolated", "install"]
+        if wheelhouse := os.environ.get("CODEATLAS_TEST_WHEELHOUSE"):
+            install_command += ["--no-index", "--find-links", wheelhouse]
         install = subprocess.run(
-            [str(venv_python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheels[-1])],
+            [*install_command, str(wheels[-1])],
             env=clean_env,
             capture_output=True,
             text=True,
             timeout=120,
         )
         self.assertEqual(install.returncode, 0, install.stderr[-1000:])
+        dependencies = subprocess.run(
+            [str(venv_python), "-m", "pip", "check"], env=clean_env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(dependencies.returncode, 0, dependencies.stdout + dependencies.stderr)
         self.assertTrue(script.is_file())
         clean_env["APPDATA"] = str(self.root / "config-home")
         clean_env["LOCALAPPDATA"] = str(self.root / "state-home")

@@ -1,8 +1,8 @@
-"""Bounded, precomputed ASCII compass frames; no image or graphics dependency.
+"""Bounded, precomputed line compass frames; no image or graphics dependency.
 
-``compass_frame(36, 17, elapsed)`` selects the wide asset; 24x12 is the narrow
+``compass_frame(28, 14, elapsed)`` selects the wide asset; 20x10 is the narrow
 asset. Larger areas are centered, smaller areas are center-cropped. Every line
-has exactly ``width`` printable ASCII cells and there are exactly ``height``
+has exactly ``width`` single-width cells and there are exactly ``height``
 lines. The fixed axle is a ``+``; cardinal labels never rotate. ``animate=False``
 always returns frame zero, whose needle points north. Animation is an 80-frame,
 eight-second loop at 10 fps; elapsed time is measured by the caller's clock.
@@ -30,7 +30,7 @@ def compass_frame(width: int, height: int, elapsed: float = 0.0, animate: bool =
         raise ValueError("compass dimensions must be non-negative")
     if width == 0 or height == 0:
         return ""
-    key = "wide" if width >= 36 and height >= 17 else "narrow"
+    key = "wide" if width >= 28 and height >= 14 else "narrow"
     source = _assets()[key]
     phase = 0 if not animate or not math.isfinite(elapsed) else int(max(0.0, elapsed) * FPS) % FRAME_COUNT
     lines = source["frames"][phase]
@@ -55,7 +55,7 @@ def _compass_frame_fragments(width: int, height: int, elapsed: float = 0.0,
     if not plain:
         return []
     assets = _assets()
-    source = assets["wide" if width >= 36 and height >= 17 else "narrow"]
+    source = assets["wide" if width >= 28 and height >= 14 else "narrow"]
     styled_frames = source.get("styled_frames")
     if not styled_frames:
         return [[("", line)] for line in plain.split("\n")]

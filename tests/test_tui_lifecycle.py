@@ -9,16 +9,42 @@ from unittest.mock import Mock, patch
 
 from app.core.config import CodeAtlasConfig
 from app.execution.backend import UnavailableBackend
-from app.harness.persistence import PersistenceError, SQLiteStore
-from app.runtime.chat import ChatTurn
-from app.runtime.conversation import ChatConversation, ConversationError
+from app.agent.persistence import PersistenceError, SQLiteStore
+from app.agent.chat import ChatTurn
+from app.agent.conversation import ChatConversation, ConversationError
 from app.tui.controller import TuiController
 from app.tui.state import TerminalState
 
 
 class TuiLifecycleTests(unittest.TestCase):
+    def test_task_timer_resets_on_completion_error_cancellation_and_conversation(self):
+        for end in ({"type": "turn_completed", "status": "completed"},
+                    {"type": "turn_completed", "status": "cancelled"},
+                    {"type": "worker_error", "error_code": "runtime_error"},
+                    {"type": "operation_completed", "status": "cancelled"},
+                    {"type": "conversation", "messages": []}):
+            with self.subTest(end=end):
+                state = TerminalState(notice="上一轮的通知")
+                with patch("app.tui.state.time.monotonic", return_value=100):
+                    state.apply({"type": "turn_started", "prompt": "任务"})
+                self.assertEqual(state.busy_started_at, 100)
+                self.assertEqual(state.notice, "")
+                state.apply(end)
+                self.assertIsNone(state.busy_started_at)
+                self.assertFalse(state.busy)
+
     def controller(self, workspace, store=None):
         return TuiController(workspace, CodeAtlasConfig(), UnavailableBackend(), store=store)
+
+    def test_workspace_conflict_stops_worker_and_reports_error(self):
+        from app.core.workspace_lock import WorkspaceBusyError
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            with patch("app.tui.controller.workspace_write_scope", side_effect=WorkspaceBusyError("busy")):
+                controller.start()
+                self.assertTrue(controller.stopped.wait(1))
+            controller.shutdown(wait=True)
+            self.assertTrue(any(event.get("error_code") == "workspace_busy" for event in controller.drain()))
 
     def test_initialization_failure_rejects_commands_without_locking_active(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,7 +98,7 @@ class TuiLifecycleTests(unittest.TestCase):
             controller = self.controller(Path(directory))
             conversation = SimpleNamespace(messages=[{"role": "system", "content": "system"}], turns=2, link_operation_session=Mock(), save=Mock(side_effect=PersistenceError("disk")))
             controller._conversation = conversation
-            gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), close=Mock())
+            gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), policy=SimpleNamespace(context=SimpleNamespace(run_id="run-1")), close=Mock())
             registry = Mock()
             registry.execute.return_value = {"status": "unknown"}
             with patch.object(controller.inspection, "conflict_draft", return_value={"status": "draft", "patch": {}}), patch.object(controller, "_gate", return_value=gate), patch("app.tui.controller.ChatToolRegistry", return_value=registry):
@@ -89,7 +115,7 @@ class TuiLifecycleTests(unittest.TestCase):
             controller = self.controller(Path(directory))
             conversation = SimpleNamespace(session_id="chat", turns=3, link_operation_session=Mock(), save=Mock(side_effect=[None, PersistenceError("disk failed")]))
             runner = SimpleNamespace(messages=[{"role": "system", "content": "system"}], ask=Mock(return_value=ChatTurn("unknown", error_code="cleanup_unconfirmed")))
-            gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), close=Mock())
+            gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), policy=SimpleNamespace(context=SimpleNamespace(run_id="run-1")), close=Mock())
             controller._conversation = conversation
             with patch.object(controller, "_runner_for_turn", return_value=runner), patch.object(controller, "_gate", return_value=gate), patch("app.tui.controller.ChatToolRegistry"):
                 with self.assertRaises(PersistenceError):

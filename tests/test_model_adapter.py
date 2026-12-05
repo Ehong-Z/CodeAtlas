@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
-from app.runtime.model import ModelAdapter, ModelConfigurationError, ModelError, OpenAICompatibleModel
+from app.models.model import ModelAdapter, ModelConfigurationError, ModelError, OpenAICompatibleModel
 
 
 def completion(text="hello"):

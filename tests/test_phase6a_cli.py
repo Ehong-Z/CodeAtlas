@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.cli.codeatlas import main
-from app.runtime.model import FakeModel
+from tests.fake_model import FakeModel
 
 
 def response(content="完成"):
@@ -25,6 +25,70 @@ class TerminalBuffer(io.StringIO):
 
 
 class Phase6aCliTests(unittest.TestCase):
+    def test_reasoning_commands_update_next_request_without_entering_model_history(self):
+        from app.cli.model_settings import ModelSettingsSession
+        from app.core.config import CodeAtlasConfig
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = ModelSettingsSession(CodeAtlasConfig(model_endpoint="https://model.example/v1"), root / "config.toml", environ={"CODEATLAS_MODEL_API_KEY": "synthetic-secret"})
+            first, second = FakeModel([response("first")]), FakeModel([response("second")])
+            stdin = TerminalBuffer(tty=True)
+            stdin.write("hello\n/reasoning invalid\n/reasoning high\n/thinking high\n/view\n/recover saved-id\nagain\n")
+            stdin.seek(0)
+            stdout, stderr = TerminalBuffer(tty=True), TerminalBuffer(tty=True)
+            with redirect_stdout(stdout), redirect_stderr(stderr), patch("app.cli.codeatlas.sys.stdin", stdin), patch("app.cli.codeatlas.ModelSettingsSession", return_value=settings), patch("app.cli.codeatlas.build_chat_model", side_effect=[first, second]) as build:
+                code = main(["--chat", "--workspace", str(root), "--no-persist"])
+            self.assertEqual(code, 0)
+            self.assertEqual(build.call_count, 2)
+            self.assertEqual(build.call_args.args[0].model_reasoning_effort, "high")
+            self.assertEqual(len(first.requests), 1)
+            self.assertEqual(len(second.requests), 1)
+            self.assertIn("first", str(second.requests))
+            self.assertNotIn("/reasoning", str(second.requests))
+            self.assertNotIn("/thinking", str(second.requests))
+            self.assertNotIn("/view", str(second.requests))
+            self.assertNotIn("/recover", str(second.requests))
+            self.assertEqual(stderr.getvalue().count("未知命令"), 3)
+            self.assertNotIn("synthetic-secret", stdout.getvalue() + stderr.getvalue())
+
+    def test_configure_model_rejects_non_tty_without_prompting(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr), patch("app.cli.codeatlas.sys.stdin", io.StringIO()), patch("builtins.input") as prompt:
+            code = main(["--chat", "--configure-model", "--non-interactive", "--prompt", "hello"])
+        self.assertEqual(code, 2)
+        prompt.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue())["error"]["code"], "settings_requires_tty")
+
+    def test_settings_command_is_not_sent_to_model_and_new_key_is_redacted(self):
+        from app.core.config import CodeAtlasConfig
+        from app.cli.model_settings import ModelSettingsSession
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("app.cli.model_settings.load_api_key", return_value=None):
+                settings = ModelSettingsSession(CodeAtlasConfig(model_endpoint="https://model.example"), root / "config.toml", environ={})
+            initial = response("first")
+            initial["choices"][0]["message"]["provider_state"] = {"protocol": "anthropic_messages", "data": {"signature": "old-provider-signature"}}
+            first = FakeModel([initial])
+            second = FakeModel([response("new-private-value")])
+            def configure():
+                from dataclasses import replace
+                settings.config = replace(settings.config, model_endpoint="https://other.example")
+                settings.api_key = "new-private-value"
+                settings.secrets.append(settings.api_key)
+                return True
+            stdin = TerminalBuffer(tty=True)
+            stdin.write("hello\n/settings\nagain\n")
+            stdin.seek(0)
+            stdout, stderr = TerminalBuffer(tty=True), TerminalBuffer(tty=True)
+            with redirect_stdout(stdout), redirect_stderr(stderr), patch("app.cli.codeatlas.sys.stdin", stdin), patch("app.cli.codeatlas.ModelSettingsSession", return_value=settings), patch.object(settings, "configure", side_effect=configure), patch("app.cli.codeatlas.build_chat_model", side_effect=[first, second]):
+                code = main(["--chat", "--workspace", str(root), "--no-persist"])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(first.requests), 1)
+            self.assertEqual(len(second.requests), 1)
+            self.assertNotIn("/settings", str(second.requests))
+            self.assertNotIn("old-provider-signature", str(second.requests))
+            self.assertNotIn("new-private-value", stdout.getvalue() + stderr.getvalue())
+
     def test_split_credentials_never_enter_stdout_stderr_or_history(self):
         secret = "sk-private-stream-6a-key"
 

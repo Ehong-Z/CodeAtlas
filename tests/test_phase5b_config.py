@@ -9,7 +9,7 @@ from app.core.paths import default_config_path, default_state_directory
 class Phase5bConfigTests(unittest.TestCase):
     def test_precedence_is_cli_then_environment_then_toml_then_default(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             workspace = root / "workspace"
             workspace.mkdir()
             config = root / "agent.toml"
@@ -26,7 +26,7 @@ class Phase5bConfigTests(unittest.TestCase):
 
     def test_cli_and_environment_relative_paths_use_invocation_directory(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             workspace = root / "workspace"
             workspace.mkdir()
             settings = load_cli_settings({"workspace": "workspace"}, {"CODEATLAS_STATE_DIR": "state"}, cwd=root)
@@ -47,7 +47,7 @@ class Phase5bConfigTests(unittest.TestCase):
 
     def test_relative_paths_in_toml_are_relative_to_config_file(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             workspace = root / "workspace"
             workspace.mkdir()
             config_root = root / "config"
@@ -70,7 +70,7 @@ class Phase5bConfigTests(unittest.TestCase):
 
     def test_cli_state_directory_overrides_environment_persistence_opt_out(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             workspace = root / "workspace"
             workspace.mkdir()
             settings = load_cli_settings({"workspace": str(workspace), "state_dir": "state"}, {"CODEATLAS_PERSIST": "false"}, cwd=root)

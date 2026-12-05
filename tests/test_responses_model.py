@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from urllib.error import HTTPError
 
-from app.runtime.chat import ChatRunner
-from app.harness.persistence import SQLiteStore
-from app.runtime.conversation import ChatConversation
-from app.runtime.messages import parse_response
-from app.runtime.model import ModelError, ModelConfigurationError, OpenAICompatibleModel
+from app.agent.chat import ChatRunner
+from app.agent.persistence import SQLiteStore
+from app.agent.conversation import ChatConversation
+from app.models.messages import parse_response
+from app.models.model import ModelError, ModelConfigurationError, OpenAICompatibleModel
 from app.tools.registry import ReadOnlyToolRegistry
 from tests.test_model_adapter import ResponseDouble, RaisingResponse
 
@@ -35,8 +35,8 @@ def sse(*events):
 
 class ResponsesModelTests(unittest.TestCase):
     def adapter(self, response_double=None, **options):
-        self.assertIsNotNone(importlib.util.find_spec("app.runtime.responses_model"), "Responses adapter must exist")
-        cls = importlib.import_module("app.runtime.responses_model").OpenAIResponsesModel
+        self.assertIsNotNone(importlib.util.find_spec("app.models.responses_model"), "Responses adapter must exist")
+        cls = importlib.import_module("app.models.responses_model").OpenAIResponsesModel
         self.assertTrue(issubclass(cls, OpenAICompatibleModel))
         requests = []
         def opener(request, timeout):

@@ -5,21 +5,21 @@ import unittest
 from unittest.mock import patch
 
 from app.execution.snapshot import capture_snapshot
-from app.harness.checkpoint import build_checkpoint
+from app.agent.checkpoint import build_checkpoint
 
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        root = Path(self.directory.name)
+        root = Path(self.directory.name).resolve()
         self.workspace = root / "workspace"
         self.workspace.mkdir()
         self.state = root / "state"
         self.target = self.workspace / "module.py"
         self.target.write_text("value = 1\n", encoding="utf-8")
-        self.persistence = importlib.import_module("app.harness.persistence")
-        self.recovery = importlib.import_module("app.harness.recovery")
+        self.persistence = importlib.import_module("app.agent.persistence")
+        self.recovery = importlib.import_module("app.agent.recovery")
         self.store = self.persistence.SQLiteStore(self.state, workspace=self.workspace)
         self.addCleanup(self.store.close)
         self.session_id = "session-recovery"
@@ -199,7 +199,7 @@ class RecoveryTests(unittest.TestCase):
         self.operation(status="approved")
         checkpoint = self.store.read_session(self.session_id)["checkpoints"][0]
         checkpoint["git_head_status"] = "unavailable"
-        from app.harness.persistence import _encoded
+        from app.agent.persistence import _encoded
         self.store._connection.execute("UPDATE checkpoints SET data=?", (_encoded(checkpoint),))
         result = self.manager().resume(self.session_id)
         self.assertEqual(result["operations"][0]["workspace_check"], "unavailable")
@@ -222,7 +222,7 @@ class RecoveryTests(unittest.TestCase):
     def test_legacy_checkpoint_without_scope_is_never_claimed_unchanged(self):
         _, checkpoint, _ = self.operation(status="approved")
         checkpoint.pop("selected_paths", None)
-        from app.harness.persistence import _encoded
+        from app.agent.persistence import _encoded
         self.store._connection.execute("UPDATE checkpoints SET data=?", (_encoded(checkpoint),))
         result = self.manager().resume(self.session_id)
         self.assertEqual(result["operations"][0]["workspace_check"], "unavailable")

@@ -10,6 +10,7 @@ import time
 
 from app.execution.snapshot import capture_snapshot
 from app.policy.paths import resolve_workspace_path, resolve_workspace_root
+from app.core.workspace_lock import workspace_serialized
 from app.tools.filesystem import SKIPPED_DIRECTORY_NAMES
 
 
@@ -119,6 +120,7 @@ def prepare_patch(workspace, arguments, *, cancelled=None, deadline=None):
     return PreparedPatch(root, json.dumps(request, ensure_ascii=False, sort_keys=True, allow_nan=False), snapshot.fingerprint, diff, tuple(original_files))
 
 
+@workspace_serialized
 def apply_prepared_patch(plan, *, cancelled=None, deadline=None):
     plan.verify(cancelled=cancelled, deadline=deadline)
     staged = []

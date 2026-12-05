@@ -59,11 +59,17 @@ class CapturedWorkspace:
                 member.type = tarfile.DIRTYPE
                 member.mode = 0o755
                 archive.addfile(member)
+                if output.tell() > 20 * 1024**2:
+                    raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
             for relative, content, mode in self._files:
                 member = tarfile.TarInfo(f"workspace/{relative}")
                 member.size = len(content)
                 member.mode = mode
                 archive.addfile(member, io.BytesIO(content))
+                if output.tell() > 20 * 1024**2:
+                    raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
+        if output.tell() > 20 * 1024**2:
+            raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
         return output.getvalue()
 
 

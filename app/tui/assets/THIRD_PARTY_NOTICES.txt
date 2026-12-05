@@ -1,0 +1,231 @@
+CodeAtlas TUI source adaptations — 2026-11-21
+
+1. btop — Apache License 2.0
+   Upstream: https://github.com/aristocratos/btop
+   Revision: 5d03929a45e0720a4c8e2d189360ff1eb9ce1731
+   Sources: src/btop.cpp (Banner_src), src/btop_draw.cpp (banner_gen)
+   Copyright 2021 Aristocratos (jakob@qvantnet.com)
+   Adapted in assets/wordmark.txt and app/tui/banner.py:
+   rebuilt the block glyphs for CODEATLAS; retained separate solid/outline
+   shading and the 120 - row * 12 outline gradient, converted to grayscale.
+   Full license: LICENSE-btop.txt
+
+2. OpenCode — MIT License
+   Upstream: https://github.com/anomalyco/opencode
+   Revision: ba5bbef82c9fc27e033a12ca50657f4ec8d629da
+   Sources: packages/tui/src/routes/home.tsx,
+     packages/tui/src/component/prompt/index.tsx,
+     packages/tui/src/routes/session/message-parts.tsx
+   Copyright (c) 2025 opencode
+   Adapted in app/tui/application.py and app/tui/views.py:
+   ported separate branding/conversation/composer regions, fixed composer,
+   inset assistant text, user left border, and compact inline tool rows.
+   Solid/OpenTUI component structure translated to existing prompt_toolkit
+   containers and text fragments. CodeAtlas event handling remains local.
+   Full license: LICENSE-opencode.txt
+
+3. Asciimatics — Apache License 2.0
+   Upstream: https://github.com/peterbrittain/asciimatics
+   Revision: bf0cea87b50439e40a5c7b708d64da4195314a60
+   Source: asciimatics/effects.py (Clock and Cog)
+   Copyright 2016 Peter Brittain
+   Adapted in scripts/tui/compass_geometry.py:
+   clock-hand sin/cos positions, fixed center, half-height terminal aspect,
+   and frame-driven cog phase. Replaced direct screen drawing with offline
+   grayscale runs; added a compact projected line case and rotating line hands.
+   Generated frames ship in assets/compass.json; no Asciimatics dependency.
+   Full license: LICENSE-asciimatics.txt
+
+4. Pi — MIT License
+   Upstream: https://github.com/earendil-works/pi
+   Revision: 9c4652688590abb836b40ebd1e4725ecf9a7c7d1
+   Source: packages/coding-agent/src/modes/interactive/components/thinking-selector.ts
+   Source blob: fd7fece41f66e19ce07a63287946d26a4f7083f6
+   Copyright (c) 2025 Mario Zechner
+   Adapted in app/tui/application.py and app/cli/model_settings.py:
+   translated the current-level checkmark, initial selection, searchable
+   available-level list, keyboard confirmation and cancellation into the
+   existing prompt_toolkit command palette. Existing CodeAtlas validation
+   and configuration persistence handle changes; no Pi runtime dependency.
+   Omitted provider-specific token-budget estimates and retained the
+   CodeAtlas default/none names for existing API contracts.
+   Full license: LICENSE-pi.txt
+
+   Command palette adaptation — 2026-11-23, same revision:
+   Sources: packages/tui/src/fuzzy.ts
+     (blob 718798eb9fba896ad1daeef1d90a4c56d6c06fd8),
+     packages/tui/src/autocomplete.ts
+     (blob c6521480b7c807fc7cc89112359e339554074469),
+     packages/tui/src/components/select-list.ts
+     (blob c196ab4ab7211498790f86005d37cee4181c6016).
+   Adapted in app/tui/palette.py and app/tui/application.py:
+   ported subsequence scoring, contiguous-alignment scoring, token filtering,
+   selection-visible scrolling, wrapping arrow selection, clamped paging, and
+   width-aware two-column rows. Added Chinese-description search fallback,
+   a shared composer buffer with suggestions below its rule, a twelve-line
+   budget with hidden-item counts, and Tab completion using existing
+   CodeAtlas command dispatch. Omitted numeric-token swapping, filesystem
+   autocomplete and mouse handlers; no upstream TypeScript runtime added.
+
+   Session list adaptation — 2026-11-23:
+   Revision: b8be10a7ac9af05ce7d438e7f20682fd1300e17e
+   Source: packages/coding-agent/src/modes/interactive/components/session-selector.ts
+     (blob 5e18f8133968979819c3c66559f0665ce948e6d5), SessionList.render.
+   Adapted in app/tui/panels.py and app/tui/application.py:
+   ported single-line titles, reserved right-side metadata width, normalized
+   title whitespace, selection marker and selected-row emphasis to Python.
+   Uses existing safe_text/fit and absolute timestamps; no upstream runtime.
+   Full license: LICENSE-pi.txt
+
+   Interactive session picker adaptation — 2026-11-27:
+   Revision: 9a4dcacb77e6103b4b096380ab5f2e35cb99368b
+   Source: packages/coding-agent/src/modes/interactive/components/session-selector.ts
+     (blob 1b23c833e882a319e24cbbeff09dcd9380028bcf), SessionList.
+   Copyright (c) 2026 Earendil Inc.
+   Adapted in app/tui/sessions.py and app/tui/panels.py:
+   translated search-first focus, query-change selection reset, clamped arrow
+   and page navigation, centered selection-visible viewport, and dim metadata
+   rows to existing prompt_toolkit controls. Reused the already adapted Pi
+   fuzzy matcher. CodeAtlas adds bounded event-result previews and explicit
+   continuation through the unchanged recovery checks. No TypeScript runtime,
+   tree/regex/scope options, deletion or renaming added.
+   Full license: LICENSE-pi.txt
+
+   Tool, execution and session-statistics adaptation — 2026-11-27:
+   Revision: 9a4dcacb77e6103b4b096380ab5f2e35cb99368b
+   Sources: packages/coding-agent/src/modes/interactive/components/tool-execution.ts
+     (blob f043d08661f513cb895728a3f78d392b4ed26330), createResultFallback;
+     packages/coding-agent/src/modes/interactive/components/bash-execution.ts,
+     BashExecutionComponent.updateDisplay;
+     packages/coding-agent/src/modes/interactive/interactive-mode.ts
+     (blob 067b62b1b6c027fc95689ee7b46e1b0d5a1c01ed), handleSessionCommand.
+   Copyright (c) 2026 Earendil Inc.
+   Adapted in app/tui/views.py, app/tui/panels.py and app/tui/application.py:
+   translated call/result separation, ten-line collapsed result previews,
+   expanded retained output, twenty-line execution tail previews, separate
+   folding and retention warnings, explicit cancellation/exit status, and
+   identity/statistics grouping into the existing Python views. CodeAtlas
+   counts wrapped terminal lines and shows errors before folded payloads;
+   session counts describe only the bounded audit snapshot and latest
+   recorded run. Focus/navigation use existing prompt_toolkit controls.
+   No Pi renderer/runtime, subprocess execution, token/cost estimates,
+   external output files, image rendering or full-history scans incorporated.
+   Existing CodeAtlas sanitization, limits, approval and recovery remain.
+   Metrics refinement — 2026-11-27, same revision and handleSessionCommand:
+   reused the compact scalar statistics grouping for app/tui/views.py's
+   default metrics overview. CodeAtlas adds per-task configured/observed
+   budgets and Enter-to-expand existing local charts. Retained-event counts
+   are explicitly scoped; no Pi /metrics command, token/cost estimates or
+   ccusage projection code was incorporated.
+   Full license: LICENSE-pi.txt
+
+5. Lazygit — MIT License
+   Upstream: https://github.com/jesseduffield/lazygit
+   Revision: 10f045b8f93232a03e8522f924e65681b0b210d8
+   Source: pkg/gui/presentation/graph/cell.go
+     (getBoxDrawingChars, boxDrawingChars, CommitSymbol, MergeSymbol).
+   Copyright (c) 2018 Jesse Duffield
+   Adapted 2026-11-27 in app/tui/panels.py:
+   translated ordinary box-drawing connections and commit/merge symbols to
+   Python; kept CodeAtlas parent-lane layout, bounded HEAD observations and
+   grayscale rendering. No upstream graph layout algorithm, branch discovery,
+   Go runtime, private-use glyphs or Git mutation commands were incorporated.
+   Full license: LICENSE-lazygit.txt
+
+6. agent-stuff — Apache License 2.0
+   Upstream: https://github.com/mitsuhiko/agent-stuff
+   Revision: 0865c849befd2021490679f96a8dee58c84ac857
+   Source: extensions/files.ts (showFileSelector, applyFilter, updateList).
+   Adapted 2026-11-27 in app/tui/application.py and app/tui/panels.py:
+   translated the separate search input, query-driven fuzzy filtering,
+   query-change selection reset, no-match state, keyboard confirmation and
+   saved file selection to existing prompt_toolkit widgets and Pi matcher.
+   Scope is the already bounded current directory. CodeAtlas retains its
+   existing safe directory/file reads and adds parent query/cursor restoration.
+   Session-reference gathering, direct writes, external editors, OS launchers
+   and unbounded repository-wide enumeration were not incorporated.
+   Full license: LICENSE-agent-stuff.txt
+
+7. ccusage — MIT License
+   Upstream: https://github.com/ccusage/ccusage
+   Revision: 98b9dbd84a534b594e6bbd76f7511bed43a87771
+   Source: rust/adapters/claude/src/blocks/projection.rs
+   Source blob: 1c6ccc7a9cfd22afc21dc0a189c0466e32917c85
+   Copyright (c) 2025 ryoppippi
+   Adapted in app/tui/views.py: ported nonzero-duration burn-rate division
+   and strict 80-percent/exceeds limit classification to recorded task counters.
+   Remaining-budget time uses the measured counter delta, only for an active
+   task with observed limits. This is an estimate, not a billing-window total.
+   Claude billing windows, token accounting, prices and cost were not imported.
+   Full license: LICENSE-ccusage.txt
+
+8. mermaid-ascii — MIT License
+   Upstream: https://github.com/AlexanderGrooff/mermaid-ascii
+   Revision: e7a2d2f81cdb71e7db47db63f8317dd2aba86284
+   Source: pkg/sequence/renderer.go
+   Copyright (c) 2023 Alexander Grooff
+   Adapted in app/tui/diagrams.py: ported the participant-width/center layout,
+   boxed headers, lifelines and directed message strokes from calculateLayout,
+   Render, buildLine, buildLifeline and renderMessage. CodeAtlas wraps labels
+   outside message strokes, compacts spacing, and uses a named-edge list when
+   participant boxes do not fit. The same boxes label observed static edges.
+   No Mermaid parser, general graph routing, fragments or Go runtime included.
+   Full license: LICENSE-mermaid-ascii.txt
+
+9. Delta — MIT License
+   Upstream: https://github.com/dandavison/delta
+   Revision: 696fae0c9625c866c53ccab2ab81542f0af77f12
+   Source: src/handlers/merge_conflict.rs
+   Source blob: 34a96e51fb4afc24914b2c7e7823cfe146cc8ee8
+   Copyright 2020 Dan Davison
+   Adapted in app/tui/panels.py: translated the ancestor-to-ours and
+   ancestor-to-theirs rendering loop from paint_buffered_merge_conflict_lines.
+   Uses existing safe Git index stages and Python difflib, with bounded previews
+   and explicit absent/unavailable stages. No parser, painter, Rust runtime,
+   conflict resolution or write behavior copied.
+   Full license: LICENSE-delta.txt
+
+Additional OpenCode permission adaptation — 2026-11-27:
+   Revision: 82d8fc5bec961043e47b4d2d3fcd03667f40148a
+   Source: packages/tui/src/routes/session/permission.tsx
+   Adapted PermissionPrompt/RejectPrompt permission-to-reject transition,
+   confirm/back handling and EditBody diff-first presentation in
+   app/tui/application.py and app/tui/views.py. Exact complete-ID approval,
+   scope validation, cancellation and execution authority remain CodeAtlas's.
+   No always-allow policy, upstream keymap, SDK or Solid runtime included.
+   Full license: LICENSE-opencode.txt
+
+Additional Pi loader adaptation — 2026-11-27:
+   Revision: 9a4dcacb77e6103b4b096380ab5f2e35cb99368b
+   Source: packages/tui/src/components/loader.ts
+   Source blob: 0c59e73a83bb4bd9978818b16bf556da53f48123
+   Ported default Braille frames, 80ms interval, reset-on-start and stopped
+   timer behavior into app/tui/application.py using prompt_toolkit background
+   tasks. Idle, approval, reduced-motion and shutdown states stop the timer.
+   Full license: LICENSE-pi.txt
+
+Additional Pi Unix shell-selection adaptation — 2026-12-02:
+   Revision: cf8c2dc0fd0e23303cdd435ab603a97f6edf2daf
+   Source: packages/coding-agent/src/utils/shell.ts
+   (getShellConfig, killProcessTree).
+   Source blob: 29f3446754ac288c6d1ee1c5fe3de57bd82183ac
+   Adapted the Unix /bin/bash, PATH Bash, then sh selection order in
+   app/execution/local.py, and the macOS stop-before-kill signal ordering
+   in app/execution/process_tree.py. CodeAtlas resolves absolute executable paths,
+   checks Bash's actual version and executable fingerprint, disables startup
+   files, and keeps its existing per-command approval and process ownership.
+   No Windows Git Bash discovery, WSL bridge, shell snapshots or persistent
+   shell runtime incorporated. No Codex or OpenCode shell code incorporated.
+   Full license: LICENSE-pi.txt
+
+Architecture list presentation — 2026-12-03:
+   app/tui/architecture.py reuses the Pi SessionList centered, bounded viewport
+   calculation already adapted in app/tui/sessions.py (LICENSE-pi.txt).
+   Module grouping, import evidence and navigation history are CodeAtlas code.
+   Aider's RepoMap informed the summary-first design; no Aider source or
+   additional parser or ranking dependencies were incorporated.
+
+These changes are CodeAtlas adaptations and are not endorsed by upstream.
+Crush source was not incorporated.
+The integrated command-menu layout follows a user-supplied Claude Code
+screenshot; no Claude Code source was incorporated.

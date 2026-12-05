@@ -1,3 +1,5 @@
+"""Deprecated compatibility entrypoint; use app.cli.codeatlas."""
+
 import sys
 
 from app.cli import codeatlas

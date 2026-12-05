@@ -1,0 +1,226 @@
+"""Pi session selector adapted to bounded CodeAtlas inspection and recovery."""
+from prompt_toolkit.document import Document
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.history import DummyHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, VSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.widgets import TextArea
+
+from app.agent.conversation import CHAT_POLICY_VERSION
+from app.tui.palette import filter_commands
+from app.tui.panels import observed, session_row, session_title, timestamp
+from app.tui.text import fit, safe_text, wrap
+
+
+class SessionPicker:
+    def __init__(self, ui):
+        self.ui = ui
+        self.document = Document("")
+        self.focus = None
+        self.data = None
+        self.detail = None
+        self.selected = None
+        self.index = 0
+        self.waiting = ""
+        self.message = ""
+        self.query = TextArea(multiline=False, height=1, wrap_lines=False, history=DummyHistory(), name="session-search")
+        self.query.buffer.on_text_changed += lambda _: self._query_changed()
+        self.preview = TextArea(read_only=True, scrollbar=False, wrap_lines=True, name="session-preview")
+        self.preview.window.always_hide_cursor = Condition(lambda: True)
+        keys = self._keys()
+        self.query.control.key_bindings = keys
+        self.preview.control.key_bindings = keys
+        self.container = HSplit([
+            Window(FormattedTextControl(self._title), height=2, style="class:title", wrap_lines=False),
+            ConditionalContainer(HSplit([
+                VSplit([Window(FormattedTextControl("❯ "), width=2), self.query], height=1),
+                Window(height=1, char="─", style="class:input-rule"),
+                Window(FormattedTextControl(self._rows), wrap_lines=False),
+            ]), filter=Condition(lambda: self.selected is None)),
+            ConditionalContainer(self.preview, filter=Condition(lambda: self.selected is not None)),
+            ConditionalContainer(Window(FormattedTextControl(self._action), height=1),
+                filter=Condition(lambda: self.selected is not None)),
+            Window(FormattedTextControl(self._message), height=1, style="class:hint", wrap_lines=False),
+            Window(height=1, char="─", style="class:input-rule"),
+            Window(FormattedTextControl(self._hint), height=1, style="class:hint", wrap_lines=False),
+        ], modal=True)
+
+    def open(self):
+        self.document = self.ui.draft.buffer.document
+        if self.document.text.strip() in {"/sessions", "/resume"}:
+            self.document = Document("")
+        self.focus = self.ui.app.layout.current_control
+        self.ui._sessions_open = True
+        self.selected, self.detail = None, None
+        self.query.buffer.reset()
+        self.data = self.ui.state.views.get("sessions")
+        self.refresh()
+        self.ui.app.layout.focus(self.query)
+
+    def close(self):
+        self.waiting = ""
+        self.ui._sessions_open = False
+        self.ui._changing_menu = True
+        try:
+            self.ui.draft.buffer.document = self.document
+        finally:
+            self.ui._changing_menu = False
+        self.ui.app.layout.focus(self.focus or self.ui.draft.control)
+        self.ui.app.invalidate()
+
+    def _query_changed(self):
+        self.index = 0
+
+    def _items(self):
+        sessions = (self.data or {}).get("sessions", []) if (self.data or {}).get("status") == "ok" else []
+        by_id = {session["session_id"]: session for session in sessions}
+        pairs = [(session_title(session), session["session_id"]) for session in sessions]
+        return [by_id[key] for _, key in filter_commands(pairs, self.query.text.strip())]
+
+    def _budget(self):
+        return min(12, max(1, self.ui._size()[1] - 9))
+
+    def _title(self):
+        return fit("历史会话 / 预览" if self.selected is not None else "历史会话 · 当前工作区", self.ui._size()[0], pad=False)
+
+    def _rows(self):
+        width, _ = self.ui._size()
+        items = self._items()
+        if not items:
+            text = "正在读取会话…" if self.waiting else "尚未读取会话" if self.data is None else "没有匹配的会话" if self.query.text.strip() else "暂无已保存会话"
+            if self.data and self.data.get("status") != "ok":
+                text = "会话记录不可用；Ctrl+R 重试"
+            return [("class:hint", fit(text, width, pad=False))]
+        self.index = min(self.index, len(items) - 1)
+        budget = self._budget()
+        # Pi SessionList.render keeps the selected row near the viewport center.
+        start = max(0, min(self.index - budget // 2, len(items) - budget))
+        rows: list[tuple[str, str]] = []
+        for index in range(start, min(start + budget, len(items))):
+            if rows:
+                rows.append(("", "\n"))
+            rows.extend(session_row(items[index], selected=index == self.index, width=width))
+        return rows
+
+    def _message(self):
+        data = self.detail if self.selected is not None else self.data
+        text = self.message or observed(data)
+        if self.selected is None and self._items():
+            text = f"{self.index + 1}/{len(self._items())} · " + text
+        return fit(text, self.ui._size()[0], pad=False)
+
+    def _hint(self):
+        text = ("↑↓ 滚动 · " + ("Enter 核对并继续 · " if self._can_resume() else "") + "Esc 返回列表 · Ctrl+R 刷新") if self.selected is not None else "输入搜索 · ↑↓ 选择 · Enter 预览 · Esc 返回 · Ctrl+R 刷新"
+        return fit(text, self.ui._size()[0], pad=False)
+
+    def refresh(self):
+        if self.waiting:
+            return
+        name, argument = ("session", self.selected["session_id"]) if self.selected is not None else ("sessions", "")
+        if self.ui.controller.request_view(name, argument):
+            self.waiting = name + (":" + argument if argument else "")
+            self.message = "正在读取预览…" if self.selected is not None else "正在读取会话；可以继续搜索。"
+        else:
+            self.message = "当前无法读取；显示最近快照，任务结束后 Ctrl+R 重试。"
+
+    def observe(self, event):
+        if event.get("type") == "view_loaded" and event.get("key") == self.waiting:
+            self.waiting, self.message = "", ""
+            if self.selected is None:
+                self.data = event["data"]
+            else:
+                self.detail = event["data"]
+                self._render_preview()
+        elif event.get("type") == "worker_error" and self.waiting:
+            self.waiting = ""
+            self.message = "读取失败；Ctrl+R 重试，Esc 返回。"
+
+    def _render_preview(self):
+        width, _ = self.ui._size()
+        data = self.detail or {}
+        if data.get("status") != "ok":
+            text = "预览不可用；Ctrl+R 重试。\n" + safe_text(data.get("error", {}).get("code", ""))
+        else:
+            session = data.get("session", {})
+            lines = [session_title(self.selected), "", "会话 " + safe_text(session.get("session_id")),
+                "工作区 " + safe_text(session.get("workspace")), "状态 " + safe_text(session.get("status", "unknown")), ""]
+            # The bounded inspection API deliberately omits full conversation bodies.
+            answers = [event for event in data.get("events", []) if event.get("type") == "run_finished" and event.get("answer")]
+            if answers:
+                lines.append("最近已记录结果")
+                for event in answers[-3:]:
+                    answer = safe_text(event["answer"])
+                    lines.extend(["", answer[:2000] + ("\n[结果已截断]" if len(answer) > 2000 else "")])
+            else:
+                lines.append("此范围内没有已记录的回答。")
+                for event in data.get("events", [])[-8:]:
+                    lines.append(f"{timestamp(event.get('timestamp', event.get('created_at')))}  {safe_text(event.get('type'))}  {safe_text(event.get('status', ''))}")
+            lines.extend(["", f"操作 {len(data.get('operations', []))} · 检查点 {len(data.get('checkpoints', []))} · 回执 {len(data.get('receipts', []))}",
+                "继续前核对工作区与操作结果；旧审批不会重放。"])
+            text = "\n".join(lines)
+        text = wrap(text, width)
+        if self.preview.text != text:
+            position = min(self.preview.buffer.cursor_position, len(text))
+            self.preview.buffer.set_document(Document(text, position), bypass_readonly=True)
+
+    def _can_resume(self):
+        data = self.detail or {}
+        session = data.get("session", {})
+        return (self.selected is not None and not self.waiting and data.get("status") == "ok"
+            and session.get("session_id") == self.selected["session_id"] and session.get("workspace") == str(self.ui.workspace)
+            and session.get("policy_version") == CHAT_POLICY_VERSION and not data.get("operations"))
+
+    def _action(self):
+        label = "› 核对并继续此会话" if self._can_resume() else "正在读取预览…" if self.waiting else "只读记录" if self.detail else "尚未读取预览 · Ctrl+R 重试"
+        return [("class:title", fit(label, self.ui._size()[0], pad=False))]
+
+    def enter(self):
+        if self.selected is not None:
+            if self._can_resume():
+                if self.ui.state.approval or self.ui.state.closing:
+                    self.message = "请先处理当前审批或退出。"
+                elif self.ui.command("/resume " + self.selected["session_id"]):
+                    self.close()
+                    self.ui.state.follow = True
+                    self.ui.state.notice = "正在核对历史会话与工作区…"
+                else:
+                    self.message = "当前不能继续；请先完成当前任务或结果核对。"
+            return
+        items = self._items()
+        if self.waiting or not items:
+            return
+        self.selected = items[min(self.index, len(items) - 1)]
+        self.detail = None
+        self.preview.buffer.set_document(Document("正在读取预览…"), bypass_readonly=True)
+        self.refresh()
+        self.ui.app.layout.focus(self.preview)
+
+    def escape(self):
+        if self.selected is not None:
+            self.selected, self.detail, self.waiting, self.message = None, None, "", ""
+            self.ui.app.layout.focus(self.query)
+        else:
+            self.close()
+
+    def _keys(self):
+        keys = KeyBindings()
+        @keys.add("enter")
+        def enter(event):
+            self.enter()
+        @keys.add("escape")
+        def escape(event):
+            self.escape()
+        @keys.add("c-r")
+        def refresh(event):
+            self.refresh()
+        @keys.add("up", filter=Condition(lambda: self.selected is None))
+        @keys.add("down", filter=Condition(lambda: self.selected is None))
+        @keys.add("pageup", filter=Condition(lambda: self.selected is None))
+        @keys.add("pagedown", filter=Condition(lambda: self.selected is None))
+        def move(event):
+            delta = -1 if event.key_sequence[-1].key in {"up", "pageup"} else 1
+            if event.key_sequence[-1].key in {"pageup", "pagedown"}:
+                delta *= self._budget()
+            self.index = max(0, min(self.index + delta, len(self._items()) - 1))
+        return keys

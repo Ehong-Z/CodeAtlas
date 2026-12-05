@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.core.config import CodeAtlasConfig
 from app.execution.backend import UnavailableBackend
-from app.runtime.model import FakeModel
+from tests.fake_model import FakeModel
 
 
 def response(text):
@@ -21,7 +21,6 @@ class TuiCoreTests(unittest.TestCase):
             state = TerminalState()
             controller.start()
             self.assertTrue(controller.submit("查看项目"))
-            self.assertFalse(controller.submit("不能排队"))
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 for event in controller.drain():

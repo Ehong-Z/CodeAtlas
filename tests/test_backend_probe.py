@@ -8,22 +8,24 @@ from unittest.mock import patch
 from app.execution.docker import DockerBackend
 from app.execution.gate import ExecutionGate
 from app.execution.process import ProcessResult
-from app.harness.persistence import SQLiteStore
+from app.agent.persistence import SQLiteStore
 from app.policy.authorization import AuthorizationContext
 
 
 IMAGE = "sha256:" + "a" * 64
-CHECKS = ("non_root", "root_readonly", "workspace_tmpfs", "temporary_tmpfs", "writable_workspace", "network_none", "no_docker_socket", "seccomp", "no_new_privileges", "capabilities_dropped", "memory_limit", "pids_limit", "cpu_limit", "file_limit", "core_limit")
+CHECKS = ("non_root", "root_readonly", "workspace_tmpfs", "temporary_tmpfs", "writable_workspace", "network_none", "no_docker_socket", "seccomp", "no_new_privileges", "capabilities_dropped", "memory_limit", "pids_limit", "cpu_limit", "file_limit", "core_limit", "network_egress_blocked", "dns_blocked", "host_management_blocked")
 
 
 class BackendProbeTests(unittest.TestCase):
-    def invoke(self, *, probe=None, cleanup=None, client=None, execution=None, info_changes=None):
+    def invoke(self, *, probe=None, cleanup=None, client=None, execution=None, info_changes=None, absent=False):
         backend = DockerBackend(IMAGE, executable=sys.executable)
         info = {"OSType": "linux", "ServerVersion": "29.0.0", "Warnings": [], "MemoryLimit": True, "SwapLimit": True, "PidsLimit": True, "CpuCfsQuota": True, "SecurityOptions": ["name=seccomp,profile=builtin"]}
         info.update(info_changes or {})
         image = {"Id": IMAGE, "Os": "linux", "Config": {"Volumes": None, "OnBuild": None}}
         probe = probe if probe is not None else {"python_version": "3.14.10", "checks": dict.fromkeys(CHECKS, True)}
         calls = []
+
+        resource = {}
 
         def call(instance, config, *arguments, **options):
             calls.append((arguments, options))
@@ -34,11 +36,17 @@ class BackendProbeTests(unittest.TestCase):
             if arguments[0] == "version":
                 return client or ProcessResult(0, b'{"Version":"29.0.1"}')
             if arguments[0] == "run":
+                resource["name"] = arguments[arguments.index("--name") + 1]
+                resource["labels"] = dict(arguments[index + 1].split("=", 1) for index, item in enumerate(arguments) if item == "--label")
                 return execution or ProcessResult(0, json.dumps(probe).encode())
+            if arguments[:2] == ("container", "inspect"):
+                if absent:
+                    return ProcessResult(1, b"not found")
+                return ProcessResult(0, json.dumps([{"Id": "c" * 64, "Name": "/" + resource["name"], "Image": IMAGE, "Config": {"Image": IMAGE, "Labels": resource["labels"]}, "State": {"Status": "exited", "ExitCode": 0, "OOMKilled": False, "Error": ""}}]).encode())
             if arguments[0] == "rm":
                 return cleanup or ProcessResult(0, b"")
             if arguments[:2] == ("container", "ls"):
-                return ProcessResult(0, b"container-still-present")
+                return ProcessResult(0, b"" if absent else b"container-still-present")
             raise AssertionError(arguments)
 
         identity = backend.identity()
@@ -98,6 +106,13 @@ class BackendProbeTests(unittest.TestCase):
         self.assertTrue(result.get("container", "").startswith("codeatlas-probe-"))
         probe = next(arguments for arguments, options in calls if arguments[0] == "run")
         self.assertEqual(result["container"], probe[probe.index("--name") + 1])
+
+    def test_plain_nonzero_probe_disconnect_and_absence_cannot_confirm_cleanup(self):
+        result, calls = self.invoke(execution=ProcessResult(1, b"EOF"), absent=True)
+        self.assertEqual(result["status"], "unknown")
+        self.assertFalse(result["cleanup_confirmed"])
+        self.assertEqual(result["error"]["code"], "cleanup_unconfirmed")
+        self.assertFalse(any(arguments[0] == "rm" for arguments, _ in calls))
 
     def test_gate_preserves_verified_runtime_in_durable_receipt(self):
         runtime = {"client_version": "29.0.1", "server_version": "29.0.0", "python_version": "3.14.10", "checks": dict.fromkeys(CHECKS, True), "cleanup_confirmed": True, "private": "must-not-persist"}

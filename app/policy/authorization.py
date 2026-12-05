@@ -44,9 +44,25 @@ class ExecutionPolicy:
             return {"status": "denied", "code": "action_not_allowed"}
         if action in _READ_ONLY_ACTIONS:
             return {"status": "allowed", "code": "read_only"}
-        if action in {"run_tests", "apply_patch"} and action in self.context.capabilities:
+        if action in {"run_tests", "apply_patch", "run_command"} and action in self.context.capabilities:
             return {"status": "approval_required", "code": "execution_requires_approval"}
         return {"status": "denied", "code": "action_not_allowed"}
+
+    def normalize_command(self, arguments):
+        if not isinstance(arguments, dict) or set(arguments) - {"command", "cwd", "timeout_seconds"}:
+            raise AuthorizationError("命令参数包含未知字段。")
+        command = arguments.get("command")
+        cwd = arguments.get("cwd", ".")
+        timeout = arguments.get("timeout_seconds", 30)
+        if not isinstance(command, str) or not command.strip() or len(command) > 16000 or "\x00" in command:
+            raise AuthorizationError("command 必须是 1 到 16000 字符的命令。")
+        if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd:
+            raise AuthorizationError("cwd 必须是工作区内目录。")
+        if type(timeout) is not int or not 1 <= timeout <= 120:
+            raise AuthorizationError("命令超时必须在 1 到 120 秒。")
+        root = Path(self.context.workspace)
+        directory = resolve_workspace_path(root, cwd, expect="directory")
+        return {"command": command, "cwd": directory.relative_to(root).as_posix(), "timeout_seconds": timeout}
 
     def normalize_tests(self, arguments):
         if not isinstance(arguments, dict):

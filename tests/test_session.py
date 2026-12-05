@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from app.harness.session import SessionBudgetError, SessionError, SessionRecord
+from app.agent.session import SessionBudgetError, SessionError, SessionRecord
 
 
 class SessionTests(unittest.TestCase):

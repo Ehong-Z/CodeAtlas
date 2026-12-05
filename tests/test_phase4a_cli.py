@@ -1,9 +1,8 @@
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,7 +15,7 @@ class Phase4aCliTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.parent = Path(self.directory.name)
+        self.parent = Path(self.directory.name).resolve()
         self.workspace = self.parent / "workspace"
         self.workspace.mkdir()
         self.state = self.parent / "state"
@@ -44,7 +43,7 @@ class Phase4aCliTests(unittest.TestCase):
         return code, [json.loads(line) for line in output.getvalue().splitlines()]
 
     def reopen(self, session_id):
-        from app.harness.persistence import SQLiteStore
+        from app.agent.persistence import SQLiteStore
         with SQLiteStore(self.state, workspace=self.workspace) as store:
             return store.read_session(session_id)
 
@@ -87,13 +86,6 @@ class Phase4aCliTests(unittest.TestCase):
         self.assertEqual(snapshot["receipts"], [])
         self.assertFalse(sentinel.exists())
 
-    def test_demo_persists_incomplete_session(self):
-        code, results = self.invoke("--demo")
-        self.assertEqual(code, 1)
-        self.assertFalse(results[-1]["is_complete"])
-        snapshot = self.reopen(results[-1]["session_id"])
-        self.assertEqual(snapshot["session"]["status"], "incomplete")
-        self.assertIn("run_finished", [event["type"] for event in snapshot["events"]])
 
     def test_state_directory_inside_workspace_is_rejected_without_creation(self):
         state = self.workspace / "state"
@@ -106,13 +98,11 @@ class Phase4aCliTests(unittest.TestCase):
     def test_check_exposes_persistence_and_no_recovery_commands(self):
         code, results = self.invoke("--check")
         self.assertEqual(code, 0)
-        self.assertEqual(results[-1]["stage"], "5C")
         self.assertTrue(results[-1]["persistence_enabled"])
         self.assertEqual(Path(results[-1]["state_database"]), self.state / "state.sqlite3")
         self.assertTrue(results[-1]["recovery_supported"])
         self.assertNotIn("session_id", results[-1])
-        with closing(sqlite3.connect(self.state / "state.sqlite3")) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+        self.assertFalse(self.state.exists())
 
     def test_corrupt_database_reports_generic_json_and_preserves_workspace(self):
         self.state.mkdir()
@@ -127,7 +117,7 @@ class Phase4aCliTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "value = 1\n")
 
     def test_proposal_write_failure_closes_store_without_preview_or_patch(self):
-        from app.harness.persistence import PersistenceError, SQLiteStore
+        from app.agent.persistence import PersistenceError, SQLiteStore
         store = SQLiteStore(self.state, workspace=self.workspace)
         with patch("app.cli.codeatlas.SQLiteStore", return_value=store), patch.object(store, "transition_operation", side_effect=PersistenceError("private storage failure")), patch.object(store, "close", wraps=store.close) as close:
             code, results = self.invoke("--patch", str(self.plan))
@@ -148,7 +138,7 @@ class Phase4aCliTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "value = 1\n")
 
     def test_executing_write_failure_never_applies_approved_patch(self):
-        from app.harness.persistence import PersistenceError, SQLiteStore
+        from app.agent.persistence import PersistenceError, SQLiteStore
         store = SQLiteStore(self.state, workspace=self.workspace)
         self.addCleanup(store.close)
         transition = store.transition_operation
@@ -168,7 +158,7 @@ class Phase4aCliTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(encoding="utf-8"), "value = 1\n")
 
     def test_readonly_final_write_failure_cannot_report_success(self):
-        from app.harness.persistence import PersistenceError, SQLiteStore
+        from app.agent.persistence import PersistenceError, SQLiteStore
         store = SQLiteStore(self.state, workspace=self.workspace)
         self.addCleanup(store.close)
         with patch("app.cli.codeatlas.SQLiteStore", return_value=store), patch.object(store, "update_session", side_effect=PersistenceError("private final failure")):
@@ -179,7 +169,7 @@ class Phase4aCliTests(unittest.TestCase):
         self.assertNotIn("private final failure", json.dumps(results))
 
     def test_tests_proposal_write_failure_never_executes_or_reports_success(self):
-        from app.harness.persistence import PersistenceError, SQLiteStore
+        from app.agent.persistence import PersistenceError, SQLiteStore
         tests = self.workspace / "tests"
         tests.mkdir()
         sentinel = self.parent / "host-executed"

@@ -1,8 +1,15 @@
-"""Character-grid projections for bounded, read-only inspection results."""
+"""Read-only projections; Pi session groups, agent-stuff search, Lazygit cells.
+
+CodeAtlas changes and upstream licenses: assets/THIRD_PARTY_NOTICES.txt.
+"""
 from datetime import datetime, timezone
+from difflib import unified_diff
 from pathlib import PurePosixPath
 
-from app.tui.text import fit, safe_text, wrap
+from app.tui.palette import filter_commands
+from app.tui.text import cell_width, fit, safe_text, wrap
+
+GIT_SECTIONS = (("status", "变更"), ("diff", "差异"), ("history", "提交树"), ("conflicts", "冲突"))
 
 
 def observed(data):
@@ -29,8 +36,15 @@ def _unavailable(data):
     return None
 
 
-def file_panel(data, *, selected=0, preview=False):
-    rows = ["FILE PREVIEW" if preview else "FILE TREE  ·  Tab 聚焦 · ↑↓ 选择 · Enter 打开", observed(data), ""]
+def file_entries(data, query=""):
+    entries = (data or {}).get("entries", []) if (data or {}).get("status") == "ok" else []
+    by_path = {entry["path"]: entry for entry in entries}
+    # agent-stuff showFileSelector.applyFilter, using the existing Pi fuzzy matcher.
+    return [by_path[path] for _, path in filter_commands([(PurePosixPath(entry["path"]).name, entry["path"]) for entry in entries], query.strip())]
+
+
+def file_panel(data, *, selected=0, preview=False, query=""):
+    rows = ["文件预览 · 只读 · ← 返回目录 · Esc 返回任务" if preview else "工作区文件 · ↑↓ 选择 · Enter 打开 · Alt+← 上级 · Esc 返回任务", observed(data), ""]
     if reason := _unavailable(data):
         return "\n".join([*rows, reason])
     rows.append(safe_text(data.get("path", ".")) + ("" if preview else "/"))
@@ -41,45 +55,77 @@ def file_panel(data, *, selected=0, preview=False):
         if not data.get("lines"):
             rows.append("空文本范围")
     else:
-        entries = data.get("entries", [])
+        entries = file_entries(data, query)
         for index, entry in enumerate(entries):
             end = index == len(entries)-1
             name = PurePosixPath(entry["path"]).name + ("/" if entry.get("type")=="directory" else "")
             rows.append(f"{'›' if index==selected else ' '} {'└──' if end else '├──'} {safe_text(name)}")
         if not entries:
-            rows.append("  └── 无可显示条目")
-        rows.extend(["", f"{len(entries)} 项 · 已跳过 {data.get('skipped', 0)} 项", "/files path 打开目录 · /file path 预览文本"])
+            rows.append("  └── 没有匹配文件" if query.strip() else "  └── 无可显示条目")
+        rows.extend(["", f"{len(entries)} / {len(data.get('entries', []))} 项 · 当前目录 · 已跳过 {data.get('skipped', 0)} 项"])
     return "\n".join(rows)
 
 
-def sessions_panel(data, *, selected=0):
-    rows = ["SESSION INBOX  ·  Tab 聚焦 · ↑↓ 选择 · Enter 只读浏览", observed(data), "", "/session ID 浏览 · /resume ID 核对并恢复", ""]
+def session_title(session):
+    title = session.get("web_metadata", {}).get("title") or session.get("title") or f"聊天会话 {str(session.get('session_id', ''))[:8]}"
+    return " ".join(safe_text(title).split())
+
+
+def session_row(session, *, selected=False, width=116):
+    # Pi SessionList.render: reserve dim metadata before fitting the title.
+    metadata = f"{timestamp(session.get('updated_at'))}  [{safe_text(session.get('status', 'unknown'))}]"
+    metadata = fit(metadata, max(0, width - 16), pad=False)
+    left = fit(("› " if selected else "  ") + session_title(session), max(0, width - cell_width(metadata) - 2))
+    style = "class:palette.selected" if selected else ""
+    return [(style, left), (style + " class:hint", fit("  " + metadata, max(0, width - cell_width(left))))]
+
+
+def sessions_panel(data, *, selected=0, width=116):
+    rows = ["历史会话 · Tab 聚焦 · ↑↓ 选择 · Enter 浏览", observed(data), ""]
     if reason := _unavailable(data):
         return "\n".join([*rows, reason])
     for index, session in enumerate(data.get("sessions", [])):
-        rows.extend([f"{'›' if index==selected else ' '} [{session.get('status', 'unknown')}]  {timestamp(session.get('updated_at'))}",
-                     "  " + session.get("session_id", ""), ""])
+        rows.append("".join(text for _, text in session_row(session, selected=index == selected, width=width)))
     if not data.get("sessions"):
         rows.append("暂无已保存会话")
+    rows.extend(["", "/session ID 浏览 · /resume ID 核对并恢复"])
     return "\n".join(rows)
 
 
 def session_panel(data):
-    rows = ["SESSION EVIDENCE  ·  只读浏览", observed(data), ""]
+    rows = ["会话信息 · 只读浏览 · Esc 返回任务", observed(data), ""]
     if reason := _unavailable(data):
         return "\n".join([*rows, reason])
     session = data.get("session", {})
     rows.extend([session.get("session_id", ""), f"状态 [{session.get('status', 'unknown')}] · revision {session.get('revision', '?')}",
-                 "工作区 " + session.get("workspace", ""), "", "OPERATIONS"])
+                 "工作区 " + session.get("workspace", "")])
+    # Pi handleSessionCommand groups identity and statistics; these counts are bounded.
+    events = data.get("events", [])
+    rows.extend(["", "统计 · 当前读取范围，非整个会话累计",
+                 f"  事件 {len(events)} · 操作 {len(data.get('operations', []))}",
+                 f"  工具调用 {sum(e.get('type') == 'tool_started' for e in events)} · 工具完成 {sum(e.get('type') == 'tool_finished' for e in events)}",
+                 f"  检查点 {len(data.get('checkpoints', []))} · 回执 {len(data.get('receipts', []))}"])
+    if data.get("truncated"):
+        rows.append("  较早记录或超限内容未读取；计数仅代表以上范围。")
+    latest = next((e for e in reversed(events) if e.get("type") == "run_finished"), None)
+    if latest is not None:
+        rows.extend(["", "最近已记录运行",
+                     f"  状态 [{latest.get('status', 'unknown')}] · {timestamp(latest.get('timestamp', latest.get('created_at')))}",
+                     f"  模型调用 {latest.get('model_calls', '未记录')} · 工具调用 {latest.get('tool_calls', '未记录')}",
+                     f"  修复尝试 {latest.get('repair_attempts', '未记录')}"])
+        if latest.get("error_code"):
+            rows.append("  错误 " + safe_text(latest["error_code"]))
+    else:
+        rows.extend(["", "当前读取范围未记录运行完成摘要。"])
+    rows.extend(["", "操作"])
     for operation in data.get("operations", []):
         rows.append(f"  [{operation.get('status', 'unknown')}] {operation.get('action', '')} {operation.get('operation_id', '')}")
     if not data.get("operations"):
         rows.append("  无操作记录")
-    rows.extend(["", "EVENTS"])
-    for event in data.get("events", []):
+    rows.extend(["", "事件"])
+    for event in events:
         rows.append(f"  {timestamp(event.get('timestamp', event.get('created_at')))} {event.get('type', '')} {event.get('status', '')}")
-    rows.extend(["", f"检查点 {len(data.get('checkpoints', []))} · 回执 {len(data.get('receipts', []))}",
-                 "恢复使用 /resume ID；旧审批与操作不会重放。"])
+    rows.extend(["", "恢复使用 /resume ID；旧审批与操作不会重放。"])
     return "\n".join(rows)
 
 
@@ -112,7 +158,18 @@ def status_panel(data, state):
     return "\n".join(rows)
 
 
-def git_graph(commits):
+def _box_chars(up, down, left, right):
+    """Lazygit cell.go/getBoxDrawingChars, translated to Python (MIT)."""
+    if up and down:
+        return "│" + ("─" if right else " ")
+    if up:
+        return ("┴─" if left and right else "╯ " if left else "╰─" if right else "╵ ")
+    if down:
+        return ("┬─" if left and right else "╮ " if left else "╭─" if right else "╷ ")
+    return "──" if left and right else "─ " if left else "╶─" if right else "  "
+
+
+def git_graph(commits, *, width=116, head=None):
     """Track parent IDs in lanes. No branch names or ancestry are inferred."""
     lanes, rows = [], []
     for commit in commits:
@@ -120,10 +177,12 @@ def git_graph(commits):
         if oid not in lanes:
             lanes.append(oid)
         column=lanes.index(oid)
-        prefix=" ".join("*" if index==column else "|" for index in range(len(lanes)))
-        rows.append(f"{prefix}  {oid[:10]} {safe_text(commit.get('subject', ''))}")
-        rows.append(" ".join("|" for _ in lanes)+f"  {timestamp(commit.get('timestamp'))} {safe_text(commit.get('author', ''))}")
         parents=list(dict.fromkeys(commit.get("parents", [])))
+        # Lazygit distinguishes ordinary commits and merge nodes with portable symbols.
+        symbol = "◎" if len(parents) > 1 else "○"
+        prefix = "".join((symbol if index == column else "│") + " " for index in range(len(lanes))).rstrip()
+        subject = " ".join(safe_text(commit.get("subject", "")).split())
+        rows.append((prefix, f"{oid[:10]} {'HEAD · ' if oid == head else ''}{subject}"))
         following=lanes[:column]+lanes[column+1:]
         for index, parent in enumerate(parents):
             if parent not in following:
@@ -132,36 +191,90 @@ def git_graph(commits):
         for index, lane in enumerate(lanes):
             targets=parents if index==column else [lane]
             connections.extend((index, following.index(target)) for target in targets)
-        if connections:
-            grid=[" "]*(2*max(len(lanes),len(following))-1)
-            for start,end in connections:
-                a,b=2*start,2*end
-                for position in range(min(a,b),max(a,b)+1):
-                    char="|" if a==b else "\\" if b>a else "/"
-                    if min(a,b)<position<max(a,b):
-                        char="-" if abs(a-b)>2 else char
-                    grid[position]=char if grid[position] in {" ",char} else "+"
-            rows.append("".join(grid).rstrip())
+        grid = [[False] * 4 for _ in range(max(len(lanes), len(following)))]
+        for start, end in connections:
+            grid[start][0] = True
+            grid[end][1] = True
+            if start != end:
+                left, right = sorted((start, end))
+                grid[left][3] = grid[right][2] = True
+                for position in range(left + 1, right):
+                    grid[position][2] = grid[position][3] = True
+        metadata = f"{timestamp(commit.get('timestamp'))}  {' '.join(safe_text(commit.get('author', '')).split())}"
+        rows.append(("".join(_box_chars(*cell) for cell in grid).rstrip(), metadata))
         lanes=following
+    graph_width = min(max((cell_width(graph) for graph, _ in rows), default=0), max(1, width // 3))
+    result = [fit(fit(graph, graph_width) + "  " + label, width, pad=False) for graph, label in rows]
     if lanes:
-        rows.append("界限外父提交："+" · ".join(parent[:10] for parent in lanes))
+        result.append(fit("界限外父提交："+" · ".join(parent[:10] for parent in lanes), width, pad=False))
+    if any(cell_width(graph) > graph_width for graph, _ in rows):
+        result.append(fit("轨道已裁剪；加宽终端可查看。", width, pad=False))
+    return result
+
+
+def git_changes(data):
+    """Explain the existing sanitized porcelain snapshot without decoding paths."""
+    groups: dict[str, list[str]] = {name: [] for name in ("冲突", "已暂存", "未暂存", "未跟踪", "其他状态")}
+    labels = {"M": "修改", "A": "新增", "D": "删除", "R": "重命名", "C": "复制", "T": "类型变更", "U": "未合并"}
+    branch = ""
+    for line in data.get("porcelain", "").splitlines():
+        if line.startswith("## "):
+            branch = safe_text(line[3:])
+            continue
+        if len(line) < 4 or line[2] != " ":
+            if line:
+                groups["其他状态"].append(safe_text(line))
+            continue
+        code, path = line[:2], safe_text(line[3:])
+        if code in {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}:
+            groups["冲突"].append("未合并  " + path)
+        elif code == "??":
+            groups["未跟踪"].append("新增  " + path)
+        elif code == "!!":
+            groups["其他状态"].append("已忽略  " + path)
+        else:
+            for char, group in zip(code, ("已暂存", "未暂存")):
+                if char != " ":
+                    groups[group].append(labels.get(char, f"未知状态 [{char}]") + "  " + path)
+    rows = ["分支  " + branch, ""] if branch else []
+    for name, items in groups.items():
+        if items:
+            rows.extend([f"{name} · {len(items)} 项", *["  " + item for item in items], ""])
+    if not any(groups.values()):
+        rows.append("读取已截断，无法判断是否干净。" if data.get("truncated") else "工作区无已记录变更")
     return rows
 
 
 def _conflicts(data, width):
-    rows=["MERGE CONFLICT RESOLVER · 只读三方预览", ""]
+    rows=["MERGE CONFLICT RESOLVER · 只读三方预览", "BASE 共同祖先 · OURS 当前分支 · THEIRS 合并来源", ""]
     for item in data.get("files", []):
         rows.extend([safe_text(item["path"]), ""])
         panels=[]
+        base = item.get("stages", {}).get("base")
         for side in ("base","ours","theirs"):
             stage=item.get("stages",{}).get(side)
+            label = side.upper()
+            limited = False
             if stage is None:
                 content="此侧不存在"
             elif "content" in stage:
                 content=stage["content"]
+                # Delta paints ancestor→ours and ancestor→theirs separately.
+                if side != "base" and base and "content" in base and not base.get("truncated") and not stage.get("truncated"):
+                    before, after = base["content"].splitlines(), content.splitlines()
+                    if len(before) <= 200 and len(after) <= 200:
+                        label = "BASE → " + side.upper()
+                        content = "\n".join(unified_diff(before, after, fromfile="base", tofile=side, lineterm="", n=2)) or "与 BASE 一致"
+                    else:
+                        limited = True
             else:
                 content=f"[{stage.get('status','未读取')}] 内容尚不可用\n/git conflicts "+item["path"]
-            lines=[side.upper(), *(safe_text(content).splitlines()[:24] or ["空文本"])]
+            all_lines = safe_text(content).splitlines()
+            lines=[label, *(all_lines[:24] or ["空文本"])]
+            if len(all_lines) > 24:
+                lines.append(f"… 后 {len(all_lines) - 24} 行已折叠")
+            if limited:
+                lines.append("较大文件仅预览文本；未计算差异")
             if stage and stage.get("truncated"):
                 lines.append("… 已截断")
             panels.append(lines)
@@ -180,11 +293,12 @@ def _conflicts(data, width):
 
 
 def git_panel(data, section, width):
-    rows=["GIT / "+section.upper(), observed(data), "", "/git status · /git diff · /git history · /git conflicts [path]", ""]
+    tabs = "  ".join(f"[{label}]" if key == section else label for key, label in GIT_SECTIONS)
+    rows=["仓库 · 只读", tabs, "←→ 切换 · ↑↓ / PgUp/PgDn 浏览 · Ctrl+R 刷新 · Esc 返回任务", observed(data), ""]
     if reason := _unavailable(data):
         return "\n".join([*rows, reason])
     if section=="history":
-        rows.extend(["GIT LOG GRAPH · 当前 HEAD 有限历史", "", *git_graph(data.get("commits", []))])
+        rows.extend(["提交树 · 当前 HEAD 可达历史", "○ 提交 · ◎ 合并 · 从新到旧", "", *git_graph(data.get("commits", []), width=max(1, width - 4), head=data.get("head"))])
         if not data.get("commits"):
             rows.append("暂无提交")
     elif section=="diff":
@@ -194,5 +308,5 @@ def git_panel(data, section, width):
     elif section=="conflicts":
         rows.extend(_conflicts(data,width))
     else:
-        rows.append(safe_text(data.get("porcelain", "")) or "工作区无已记录变更")
+        rows.extend(git_changes(data))
     return "\n".join(rows)

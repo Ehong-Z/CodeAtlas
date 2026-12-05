@@ -1,4 +1,5 @@
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
@@ -8,19 +9,24 @@ from app.core.config import MODEL_PROTOCOLS, MODEL_REASONING_EFFORTS, environmen
 from app.core.paths import default_config_path
 from app.execution.backend import UnavailableBackend
 from app.execution.docker import DockerBackend
+from app.execution.local import LocalBackend
 from app.execution.gate import ExecutionGate
 from app.execution.snapshot import SnapshotError
-from app.harness.persistence import PersistenceError, SQLiteStore
-from app.harness.recovery import RecoveryManager
-from app.harness.runner import run_task
-from app.harness.session import SessionRecord
-from app.harness.spec import AgentSpec
-from app.harness.completion import build_completion_report
-from app.runtime.messages import decode_arguments
-from app.runtime.model import FakeModel
-from app.runtime.chat import ChatRunner
-from app.runtime.conversation import ChatConversation, ConversationError
-from app.runtime.redaction import redact_value
+from app.agent.persistence import PersistenceError, SQLiteStore, validate_state_directory
+from app.core.workspace_lock import WorkspaceBusyError, WorkspaceWriteLease
+from app.core.workspace_recovery import WorkspaceRecoveryError, WorkspaceRecoveryRegistry
+from app.agent.recovery import RecoveryManager
+from app.agent.session import SessionRecord
+from app.agent.spec import AgentSpec
+from app.agent.completion import build_completion_report
+from app.models.messages import decode_arguments
+from app.agent.chat import ChatRunner, create_chat_gate
+from app.agent.conversation import ChatConversation, ConversationError
+from app.agent.memory import MemoryStore, memory_command
+from app.agent.skills import skills_command
+from app.models.redaction import redact_value, redaction_secrets
+from app.cli.model_settings import ModelSettingsSession
+from app.core.model_settings import same_model_identity
 from app.tools.registry import ReadOnlyToolRegistry
 from app.tools.controlled import ControlledToolRegistry
 from app.tools.chat import ChatToolRegistry
@@ -47,11 +53,13 @@ class ContractArgumentParser(argparse.ArgumentParser):
 
 
 def build_parser(*, contract_errors=False):
+    from app.core.version import build_info
+
     parser_type = ContractArgumentParser if contract_errors else argparse.ArgumentParser
     parser = parser_type(prog="codeatlas", description="CodeAtlas 本地编码 Agent", allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"CodeAtlas {build_info()['version']}")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="检查本地运行环境和执行配置")
-    mode.add_argument("--demo", action="store_true", help="运行不调用网络的假模型演示")
     mode.add_argument("--chat", action="store_true", help="启动持续对话；写入和隔离测试必须逐项审批")
     mode.add_argument("--tui", action="store_true", help="启动全屏终端界面；需要三路终端")
     mode.add_argument("--list", dest="list_path", metavar="PATH", help="列出工作区文件")
@@ -65,14 +73,18 @@ def build_parser(*, contract_errors=False):
     mode.add_argument("--patch", dest="patch_file", metavar="JSON_FILE", help="读取结构化补丁文件，预览并交互审批后修改已有文件")
     mode.add_argument("--inspect", dest="inspect_session", metavar="SESSION_ID", help="只读检查持久化会话证据")
     mode.add_argument("--sessions", action="store_true", help="列出当前工作区的持久化会话")
+    mode.add_argument("--memory", metavar="COMMAND", help="管理长期记忆：/memory、/remember 内容、/forget #编号或完整内容；-global 后缀用于通用记忆")
     mode.add_argument("--resume", dest="resume_session", metavar="SESSION_ID", help="恢复并核对持久化会话，不重放副作用")
     mode.add_argument("--reconcile", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="核对未知操作，不重放副作用")
+    mode.add_argument("--cleanup-container", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="预览已登记的遗留容器；清理需要精确确认")
+    parser.add_argument("--confirm-cleanup", metavar="TOKEN", help="确认清理预览所绑定的容器；不重新执行原操作")
     parser.add_argument("--verify-paths", nargs="+", metavar="PATH", help="补丁应用后另行审批并隔离测试所选路径")
     parser.add_argument("--workspace", help="目标工作区目录，默认当前目录")
     parser.add_argument("--config", metavar="TOML_FILE", help="用户 TOML 配置文件")
     parser.add_argument("--state-dir", metavar="PATH", help="工作区外的可选 SQLite 状态目录")
     parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=None, help="使用按工作区隔离的默认状态目录；--no-persist 使用内存")
     parser.add_argument("--model-endpoint", help="模型端点配置，不自动启用真实请求")
+    parser.add_argument("--configure-model", action="store_true", help="在交互终端配置模型与系统凭据，然后开始聊天")
     parser.add_argument("--model-protocol", choices=sorted(MODEL_PROTOCOLS), help="模型 API 协议，默认 openai_chat")
     parser.add_argument("--model-name", help="模型名称")
     parser.add_argument("--model-reasoning-effort", choices=sorted(MODEL_REASONING_EFFORTS), help="可选模型推理强度，省略时使用服务端默认值")
@@ -81,6 +93,8 @@ def build_parser(*, contract_errors=False):
     parser.add_argument("--max-tool-calls", type=int, help="工具调用预算")
     parser.add_argument("--max-output-chars", type=int, help="输出字符预算")
     parser.add_argument("--sandbox-image-id", help="可信本地 Docker 镜像完整 ID")
+    parser.add_argument("--execution-mode", choices=("disabled", "local", "docker"), help="本机执行需逐条审批；默认禁用或沿用 Docker 配置")
+    parser.add_argument("--powershell-executable", help="可信 PowerShell 7 的绝对路径")
     parser.add_argument("--docker-executable", help="工作区外的可信 Docker 启动器绝对路径")
     parser.add_argument("--non-interactive", action="store_true", help="强制只预览，不提示或批准副作用")
     parser.add_argument("--path", help="搜索命令的相对目标路径，默认 .")
@@ -90,29 +104,47 @@ def build_parser(*, contract_errors=False):
     return parser
 
 
-def build_chat_model(config):
+def build_chat_model(config, *, api_key=None):
     """Create the configured model adapter without enabling implicit network use."""
     if not config.model_endpoint:
         raise ValueError("CODEATLAS_MODEL_ENDPOINT")
-    from app.runtime import model as runtime_model
+    from app.models import model as runtime_model
 
     if config.model_protocol == "openai_chat":
         adapter = getattr(runtime_model, "OpenAICompatibleModel", None)
     else:
-        from app.runtime.model_factory import model_adapter_type
+        from app.models.model_factory import model_adapter_type
         adapter = model_adapter_type(config.model_protocol)
     if adapter is None:
         raise ValueError("模型适配器尚未安装。")
-    return adapter(config.model_endpoint, config.model_name, timeout_seconds=config.model_timeout_seconds, reasoning_effort=config.model_reasoning_effort)
+    return adapter(config.model_endpoint, config.model_name, timeout_seconds=config.model_timeout_seconds, reasoning_effort=config.model_reasoning_effort, api_key=api_key)
 
 
 def chat_command(args, workspace, config, *, backend=None, store=None, session_id=None):
-    try:
-        model = build_chat_model(config)
-    except (ValueError, OSError) as error:
-        emit({"status": "error", "error": {"code": "model_not_configured", "message": str(error)}}, command="chat", cli_exit_code=2)
-        return 2
+    with ExitStack() as redaction:
+        return _chat_command(args, workspace, config, backend=backend, store=store, session_id=session_id, redaction=redaction)
+
+
+def _chat_command(args, workspace, config, *, backend=None, store=None, session_id=None, redaction):
     interactive = all(_stream_is_tty(stream) for stream in (sys.stdin, sys.stdout, sys.stderr)) and not args.non_interactive
+    selected = getattr(args, "settings", None)
+    settings = ModelSettingsSession(config, getattr(args, "model_config_path", None), sources=selected.sources if selected else {})
+    redaction.enter_context(redaction_secrets(*settings.secrets))
+    if args.configure_model and not settings.configure():
+        emit({"status": "cancelled", "turns": 0}, command="chat", cli_exit_code=1)
+        return 1
+    redaction.enter_context(redaction_secrets(*settings.secrets))
+    config = settings.config
+    try:
+        model = settings.build_model()
+    except (ValueError, OSError) as error:
+        if interactive and not config.model_endpoint and settings.configure():
+            config = settings.config
+            redaction.enter_context(redaction_secrets(*settings.secrets))
+            model = settings.build_model()
+        else:
+            emit({"status": "error", "error": {"code": "model_not_configured", "message": str(error)}}, command="chat", cli_exit_code=2)
+            return 2
     prompts = []
     if not interactive:
         prompt = args.chat_prompt
@@ -139,9 +171,10 @@ def chat_command(args, workspace, config, *, backend=None, store=None, session_i
     runner = ChatRunner(
         model=model,
         workspace=workspace,
-        spec=AgentSpec(max_model_turns=config.max_model_turns, max_tool_calls=config.max_tool_calls, max_output_chars=config.max_output_chars),
+        spec=AgentSpec.from_config(config),
         on_event=on_event,
         approval_handler=lambda preview: local_approval(preview, command="chat", non_interactive=not interactive),
+        memory=MemoryStore(workspace),
     )
     runner.restore_history(conversation.messages)
     status = "incomplete"
@@ -158,15 +191,38 @@ def chat_command(args, workspace, config, *, backend=None, store=None, session_i
                 if not line.strip():
                     continue
                 prompt = line.rstrip("\r\n")
+                memory_result = skills_command(workspace, prompt)
+                if memory_result is None:
+                    memory_result = memory_command(workspace, prompt)
+                if memory_result is not None:
+                    print(memory_result, file=sys.stderr)
+                    continue
+                command, _, argument = prompt.strip().partition(" ")
+                if command in {"/settings", "/reasoning"}:
+                    configured = settings.configure() if command == "/settings" else settings.configure_reasoning(argument.strip() or None)
+                    if configured:
+                        if not same_model_identity(config, settings.config) or config.model_name != settings.config.model_name:
+                            for message in runner.messages:
+                                message.pop("provider_state", None)
+                        config = settings.config
+                        redaction.enter_context(redaction_secrets(*settings.secrets))
+                        runner.model = settings.build_model()
+                        runner.spec = AgentSpec.from_config(config)
+                    continue
+                if command.startswith("/") and command != "/skill":
+                    print("未知命令；可使用 /settings 或 /reasoning。", file=sys.stderr)
+                    continue
             else:
                 prompt = prompts.pop(0)
             conversation.save(messages=runner.messages, turns=turns)
-            context = AuthorizationContext(actor="local-cli-user", run_id=str(uuid4()), workspace=str(workspace), capabilities=frozenset({"apply_patch", "run_tests"}))
-            gate = ExecutionGate(context, backend if backend is not None else UnavailableBackend(), store=store)
+            gate = create_chat_gate(workspace, backend if backend is not None else UnavailableBackend(),
+                                    actor="local-cli-user", run_id=str(uuid4()), store=store)
             try:
                 conversation.link_operation_session(gate.approvals.session_id)
-                runner.tool_registry = ChatToolRegistry(gate, max_output_chars=config.max_output_chars)
-                turn = runner.ask(prompt)
+                from app.tools.artifacts import ArtifactStore
+                with ArtifactStore(workspace, gate.policy.context.run_id) as artifacts:
+                    runner.tool_registry = ChatToolRegistry(gate, max_output_chars=config.max_output_chars, artifact_store=artifacts)
+                    turn = runner.ask(prompt)
             finally:
                 gate.close()
             turns += 1
@@ -188,6 +244,12 @@ def chat_command(args, workspace, config, *, backend=None, store=None, session_i
 
 
 def configured_backend(settings=None):
+    mode = settings.execution_mode if settings is not None else environment_value(os.environ, "CODEATLAS_EXECUTION_MODE")
+    if mode == "local":
+        executable = settings.powershell_executable if settings is not None else environment_value(os.environ, "CODEATLAS_POWERSHELL_EXECUTABLE")
+        return LocalBackend(executable)
+    if mode == "disabled":
+        return UnavailableBackend()
     image = settings.sandbox_image_id if settings is not None else environment_value(os.environ, "CODEATLAS_SANDBOX_IMAGE_ID")
     if image is None:
         return UnavailableBackend()
@@ -326,6 +388,26 @@ def run_tests_command(args, workspace, backend, store=None):
             gate.close()
 
 
+def cleanup_container_command(args, backend, store):
+    if store is None:
+        emit({"status": "error", "error": {"code": "state_dir_required", "message": "容器清理需要原操作的 --persist、--state-dir 或配置的状态目录。"}}, command="cleanup_container", cli_exit_code=2)
+        return 2
+    session_id, operation_id = args.cleanup_container
+    manager = RecoveryManager(store)
+    try:
+        if not args.confirm_cleanup or args.non_interactive:
+            result = manager.preview_cleanup(session_id, operation_id, backend)
+            code = APPROVAL_EXIT_CODE if result.get("requires_confirmation") is True else result_exit_code(result, "cleanup_container")
+        else:
+            result = manager.cleanup_orphan(session_id, operation_id, backend, args.confirm_cleanup)
+            code = 0 if result.get("status") == "abandoned" and result.get("cleanup_confirmed") is True and result.get("requires_reconciliation") is False else result_exit_code(result, "cleanup_container")
+        emit({**result, "session_id": session_id, "operation_id": operation_id}, command="cleanup_container", cli_exit_code=code)
+        return code
+    except (PersistenceError, ValueError, OSError) as error:
+        emit({"status": "error", "error": {"code": getattr(error, "code", "recovery_failed"), "message": str(error)}, "replayed": False}, command="cleanup_container", cli_exit_code=2)
+        return 2
+
+
 def recovery_command(args, store):
     if store is None:
         command = "inspect" if args.inspect_session is not None else "resume" if args.resume_session is not None else "reconcile"
@@ -359,6 +441,8 @@ def recovery_command(args, store):
                 reconciliation_outcome = "completed"
             code = 0 if reconciliation_outcome == "completed" else 1
         command = "inspect" if args.inspect_session is not None else "resume" if args.resume_session is not None else "reconcile"
+        if args.reconcile is not None and result.get("requires_reconciliation"):
+            result = {**result, "cleanup_preview_arguments": ["--cleanup-container", *args.reconcile]}
         emit(result, command=command, cli_exit_code=code, outcome=reconciliation_outcome if args.reconcile is not None else None)
         return code
     except ConversationError as error:
@@ -373,17 +457,21 @@ def recovery_command(args, store):
 
 
 def command_name(args):
+    if getattr(args, "memory", None) is not None:
+        return "memory"
     if getattr(args, "inspect_session", None) is not None:
         return "inspect"
     if getattr(args, "resume_session", None) is not None:
         return "resume"
     if getattr(args, "reconcile", None) is not None:
         return "reconcile"
+    if getattr(args, "cleanup_container", None) is not None:
+        return "cleanup_container"
     names = (("list_path", "list_files"), ("read_path", "read_file"), ("search_query", "search_text"), ("rules_path", "rules"), ("patch_file", "patch"))
     for attribute, name in names:
         if getattr(args, attribute) is not None:
             return name
-    for name in ("check", "demo", "chat", "sessions", "git_status", "git_diff", "backend_check", "run_tests"):
+    for name in ("check", "chat", "sessions", "git_status", "git_diff", "backend_check", "run_tests"):
         if getattr(args, name):
             return name
     return "check"
@@ -426,15 +514,19 @@ def _main(argv, output):
     selected_command = command_name(args)
     terminal = all(_stream_is_tty(stream) for stream in (sys.stdin, sys.stdout, sys.stderr))
     args.use_tui = args.tui or (selected_command == "check" and not args.check and not args.non_interactive and terminal)
+    if args.configure_model and (not terminal or args.non_interactive):
+        emit({"status": "error", "error": {"code": "settings_requires_tty", "message": "模型配置需要交互终端，管道和JSONL模式不会提示或保存密钥。"}}, command="chat", cli_exit_code=2)
+        return 2
     if args.use_tui:
         output.command = "chat"
         output.renderer.is_tty = False
         if not terminal or args.non_interactive:
             emit({"status": "error", "error": {"code": "tui_requires_tty", "message": "TUI 需要 stdin、stdout 和 stderr 均连接终端；管道请使用 --chat --prompt。"}}, command="chat", cli_exit_code=2)
             return 2
+        output.tui = True
     else:
         output.command = selected_command
-    invalid_modifier = (args.verify_paths is not None and args.patch_file is None) or (args.path is not None and args.search_query is None and args.path != ".") or ((args.test_start is not None or args.test_pattern is not None) and args.run_tests is None and args.verify_paths is None) or (args.chat_prompt is not None and not args.chat and args.resume_session is None)
+    invalid_modifier = (args.configure_model and not (args.chat or args.use_tui or args.resume_session is not None)) or (args.verify_paths is not None and args.patch_file is None) or (args.path is not None and args.search_query is None and args.path != ".") or ((args.test_start is not None or args.test_pattern is not None) and args.run_tests is None and args.verify_paths is None) or (args.chat_prompt is not None and not args.chat and args.resume_session is None) or (args.confirm_cleanup is not None and args.cleanup_container is None)
     if invalid_modifier:
         emit({"status": "error", "error": {"code": "invalid_arguments", "message": "命令附加参数不适用于当前操作。"}}, command=output.command, cli_exit_code=2)
         return 2
@@ -447,18 +539,19 @@ def _main(argv, output):
             for label, value in (("workspace", args.workspace), ("config", args.config), ("state_dir", args.state_dir))
             if value is not None
         })
-        overrides = {name: getattr(args, name) for name in ("workspace", "state_dir", "persist", "model_endpoint", "model_protocol", "model_name", "model_reasoning_effort", "model_timeout_seconds", "max_model_turns", "max_tool_calls", "max_output_chars", "sandbox_image_id", "docker_executable")}
+        overrides = {name: getattr(args, name) for name in ("workspace", "state_dir", "persist", "model_endpoint", "model_protocol", "model_name", "model_reasoning_effort", "model_timeout_seconds", "max_model_turns", "max_tool_calls", "max_output_chars", "sandbox_image_id", "docker_executable", "execution_mode", "powershell_executable")}
         settings = load_cli_settings(overrides, config_path=args.config, default_persist=args.use_tui)
         workspace = settings.workspace
         config = settings.config
         args.state_dir = settings.state_dir
         args.settings = settings
+        args.model_config_path = settings.config_file or Path(args.config or environment_value(os.environ, "CODEATLAS_CONFIG") or default_config_path()).expanduser().absolute()
         output.set_human_context(
             workspace=str(workspace),
             config=str(settings.config_file or default_config_path()),
             state_dir=str(args.state_dir) if args.state_dir is not None else str(settings.default_state_dir),
             default_state_directory=str(settings.default_state_dir),
-            persistence_enabled=args.state_dir is not None,
+            persistence_enabled=settings.persistence_enabled,
         )
         backend = configured_backend(settings)
         if hasattr(backend, "validate_workspace"):
@@ -467,11 +560,21 @@ def _main(argv, output):
         emit({"status": "invalid_configuration", "error": {"code": "invalid_configuration", "message": str(error)}}, command="configuration", cli_exit_code=2)
         return 2
     store = None
+    lease = None
     persistence_failed = False
     try:
+        selected_command = command_name(args)
+        observer = selected_command in {"check", "inspect", "sessions"} and not args.use_tui
         if args.state_dir is not None:
-            store = SQLiteStore(args.state_dir, workspace=workspace)
+            validate_state_directory(args.state_dir, workspace=workspace)
+        if not observer and (settings.persistence_enabled or args.use_tui or selected_command in {"chat", "patch", "run_tests", "resume", "reconcile", "backend_check", "cleanup_container"}):
+            lease = WorkspaceWriteLease(workspace).acquire()
+        if settings.persistence_enabled and (args.use_tui or selected_command not in {"check", "backend_check"}):
+            store = SQLiteStore(args.state_dir, workspace=workspace, read_only=observer)
         code = run_command(args, workspace, config, backend, store=store)
+    except (WorkspaceBusyError, WorkspaceRecoveryError) as error:
+        emit({"status": "conflict", "error": {"code": error.code, "message": str(error)}}, command=command_name(args), cli_exit_code=2)
+        return 2
     except PersistenceError:
         persistence_failed = True
     finally:
@@ -480,6 +583,8 @@ def _main(argv, output):
                 store.close()
             except PersistenceError:
                 persistence_failed = True
+        if lease is not None:
+            lease.release()
     if persistence_failed:
         if args.use_tui and output.pending is not None:
             payload = dict(output.pending[0])
@@ -493,9 +598,16 @@ def _main(argv, output):
 
 
 def run_command(args, workspace, config, backend, *, store=None):
+    if args.memory is not None:
+        result = memory_command(workspace, args.memory)
+        if result is None:
+            raise ValueError("未知记忆命令。")
+        emit({"status": "ok", "answer": result}, command="memory", cli_exit_code=0)
+        return 0
     if getattr(args, "use_tui", False):
         from app.tui.application import run_tui
-        payload, code = run_tui(workspace, config, backend, store=store, model_factory=lambda: build_chat_model(config))
+        model_settings = ModelSettingsSession(config, args.model_config_path, sources=args.settings.sources)
+        payload, code = run_tui(workspace, model_settings.config, backend, store=store, model_factory=model_settings.build_model, model_settings=model_settings, configure_model=args.configure_model)
         emit(redact_value(payload), command="chat", cli_exit_code=code)
         return code
     if args.sessions:
@@ -504,6 +616,8 @@ def run_command(args, workspace, config, backend, *, store=None):
             return 2
         emit({"status": "ok", "sessions": store.list_sessions()}, command="sessions", cli_exit_code=0)
         return 0
+    if getattr(args, "cleanup_container", None) is not None:
+        return cleanup_container_command(args, backend, store)
     if args.resume_session is not None and (args.chat_prompt is not None or (not args.non_interactive and all(_stream_is_tty(stream) for stream in (sys.stdin, sys.stdout, sys.stderr)))):
         if store is None:
             return recovery_command(args, store)
@@ -516,22 +630,13 @@ def run_command(args, workspace, config, backend, *, store=None):
     if args.inspect_session is not None or args.resume_session is not None or args.reconcile is not None:
         return recovery_command(args, store)
     if args.backend_check:
-        result = backend.check()
+        result = WorkspaceRecoveryRegistry(workspace).check_backend(backend)
         emit(result, command="backend_check", cli_exit_code=0 if result["status"] == "ready" else 1)
         return 0 if result["status"] == "ready" else 1
     if args.run_tests is not None:
         return run_tests_command(args, workspace, backend, store=store)
     if args.patch_file is not None:
         return patch_command(args, workspace, backend, store=store)
-    if args.demo:
-        result = run_task("演示阶段0协议", model=FakeModel([{"choices": [{"message": {"role": "assistant", "content": "已结束；尚未完成真实编码任务。"}, "finish_reason": "stop"}]}]), store=store, workspace=workspace)
-        if result.error_code == "persistence_error":
-            return persistence_error()
-        payload = {"workspace": str(workspace), "status": result.status, "is_complete": result.is_complete, "model_calls": result.model_calls}
-        if result.session_id is not None:
-            payload["session_id"] = result.session_id
-        emit(payload, command="demo", cli_exit_code=1)
-        return 1
     if args.chat:
         return chat_command(args, workspace, config, backend=backend, store=store)
     command = None
@@ -558,7 +663,9 @@ def run_command(args, workspace, config, backend, *, store=None):
         command_exit = result_exit_code(result, command)
         emit(result, command=command, cli_exit_code=command_exit)
         return command_exit
-    emit({"status": "ok", "stage": "5C", "previous_stage": "5B", "cli_contract_stage": "5A", "workspace": str(workspace), "model_configured": bool(config.model_endpoint), "tools_enabled": True, "execution_enabled": False, "execution_backend": backend.identity(), "execution_requires": "backend_check_and_explicit_local_approval", "patch_requires": "base_hash_and_explicit_local_approval", "persistence_enabled": store is not None, "state_database": str(store.db_path) if store is not None else None, "default_state_directory": str(args.settings.default_state_dir), "configuration_file": str(args.settings.config_file) if args.settings.config_file is not None else None, "configuration_sources": args.settings.sources, "configuration_precedence": ["command_line", "environment", "config_file", "default"], "recovery_supported": True, "recovery_replays_side_effects": False, "supported_commands": list(COMMANDS), "exit_codes": EXIT_CODES, "jsonl": True, "non_interactive": {"approval": "preview_only", "implicit_approval": False}, "non_interactive_approval": "never"}, command="check", cli_exit_code=0)
+    from app.core.version import build_info
+
+    emit({"build": build_info(), "status": "ok", "workspace": str(workspace), "model_configured": bool(config.model_endpoint), "tools_enabled": True, "execution_enabled": False, "execution_backend": backend.identity(), "execution_requires": "backend_check_and_explicit_local_approval", "patch_requires": "base_hash_and_explicit_local_approval", "persistence_enabled": args.settings.persistence_enabled, "state_backend": "sqlite", "state_database": str(Path(args.state_dir) / "state.sqlite3") if args.state_dir is not None else None, "default_state_directory": str(args.settings.default_state_dir), "configuration_file": str(args.settings.config_file) if args.settings.config_file is not None else None, "configuration_sources": args.settings.sources, "configuration_precedence": ["command_line", "environment", "config_file", "default"], "recovery_supported": True, "recovery_replays_side_effects": False, "supported_commands": list(COMMANDS), "exit_codes": EXIT_CODES, "jsonl": True, "non_interactive": {"approval": "preview_only", "implicit_approval": False}, "non_interactive_approval": "never"}, command="check", cli_exit_code=0)
     return 0
 
 

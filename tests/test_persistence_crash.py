@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from app.harness.persistence import SQLiteStore
+from app.agent.persistence import SQLiteStore
 
 
 _CRASH_DRIVER = """
@@ -18,7 +18,7 @@ from uuid import uuid4
 from unittest.mock import patch
 from app.execution.backend import UnavailableBackend
 from app.execution.gate import ExecutionGate
-from app.harness.persistence import SQLiteStore
+from app.agent.persistence import SQLiteStore
 from app.policy.authorization import AuthorizationContext
 
 workspace = Path(sys.argv[1])

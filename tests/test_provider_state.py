@@ -4,11 +4,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from app.harness.persistence import SQLiteStore
-from app.runtime import messages as protocol
-from app.runtime.chat import ChatRunner
-from app.runtime.conversation import ChatConversation, ConversationError, safe_messages
-from app.runtime.redaction import redaction_secrets
+from app.agent.persistence import SQLiteStore
+from app.models import messages as protocol
+from app.agent.chat import ChatRunner
+from app.agent.conversation import ChatConversation, ConversationError, safe_messages
+from app.models.redaction import redaction_secrets
 
 
 STATE = {"protocol": "openai_responses", "data": {"output": [{"type": "reasoning", "id": "rs_fixture", "summary": [], "encrypted_content": "opaque-signed-state"}]}}

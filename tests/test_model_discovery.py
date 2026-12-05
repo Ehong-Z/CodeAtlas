@@ -1,7 +1,6 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
 import threading
@@ -11,11 +10,9 @@ from urllib.error import HTTPError
 
 from app.core.config import CodeAtlasConfig, ConfigurationError, load_cli_settings, load_codeatlas_config
 from app.core.model_endpoints import normalize_model_endpoint, model_list_endpoint
-from app.harness.persistence import SQLiteStore
-from app.runtime.model_factory import model_adapter_type
-from app.web.model_discovery import MAX_LIST_BYTES, ModelDiscoveryError, discover_models
-from app.web.model_settings import ModelSettingsError, prepare_model_settings
-from app.web.tasks import TaskManager, WebTaskError
+from app.models.model_factory import model_adapter_type
+from app.models.model_discovery import MAX_LIST_BYTES, ModelDiscoveryError, discover_models
+from app.core.model_settings import ModelSettingsError, prepare_model_settings
 
 
 KEY = "fixture-only-model-discovery-key"
@@ -75,11 +72,9 @@ class EndpointTests(unittest.TestCase):
 
     def test_factory_dispatch_and_cli_protocol_flags(self):
         from app.cli.codeatlas import build_parser as cli_parser, build_chat_model
-        from app.web.__main__ import build_parser as web_parser
         for protocol, expected in (("openai_chat", "OpenAICompatibleModel"), ("openai_responses", "OpenAIResponsesModel"), ("anthropic_messages", "AnthropicMessagesModel"), ("gemini", "GeminiModel")):
             self.assertEqual(model_adapter_type(protocol).__name__, expected)
             self.assertEqual(cli_parser().parse_args(["--model-protocol", protocol]).model_protocol, protocol)
-            self.assertEqual(web_parser().parse_args(["--model-protocol", protocol]).model_protocol, protocol)
             self.assertEqual(type(build_chat_model(CodeAtlasConfig(model_endpoint=BASE, model_protocol=protocol))).__name__, expected)
 
 
@@ -178,55 +173,6 @@ class DiscoveryTests(unittest.TestCase):
             thread.join(2)
 
 
-class ManagerDiscoveryTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
-        workspace = self.root / "workspace"
-        workspace.mkdir()
-        self.store = SQLiteStore(self.root / "state", workspace=workspace)
-        self.manager = TaskManager(workspace, store=self.store, config=CodeAtlasConfig(model_endpoint=BASE + "/chat/completions"))
-        self.manager.update_model_settings({"api_key": KEY})
-        self.addCleanup(self.store.close)
-        self.addCleanup(self.manager.close)
-
-    def test_read_does_not_save_or_mutate_env_or_disk(self):
-        original = self.manager.config
-        before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
-        environment = dict(os.environ)
-        with patch("app.web.tasks.discover_models", return_value={"models": [], "truncated": False}) as discover:
-            self.manager.list_models({"model_endpoint": BASE + "/"})
-            self.assertEqual(discover.call_args.args[1], KEY)
-        self.assertIs(self.manager.config, original)
-        self.assertEqual(self.manager._model_api_key, KEY)
-        self.assertEqual(dict(os.environ), environment)
-        self.assertEqual({path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}, before)
-
-    def test_cross_endpoint_and_protocol_never_reuse_key(self):
-        with patch.dict(os.environ, {"CODEATLAS_MODEL_API_KEY": "fixture-env-key"}), patch("app.web.tasks.discover_models", return_value={"models": [], "truncated": False}) as discover:
-            for payload in ({"model_endpoint": "https://other.example.test/v1"}, {"model_protocol": "openai_responses"}, {"clear_api_key": True}):
-                self.manager.list_models(payload)
-                self.assertEqual(discover.call_args.args[1], "")
-            self.manager._model_api_key = None
-            self.manager.list_models({"model_endpoint": BASE})
-            self.assertEqual(discover.call_args.args[1], "fixture-env-key")
-            self.manager.list_models({"model_protocol": "gemini"})
-            self.assertEqual(discover.call_args.args[1], "")
-
-    def test_active_closed_and_unknown_payload_refused(self):
-        with patch("app.web.tasks.discover_models") as discover:
-            with self.assertRaises(ModelSettingsError):
-                self.manager.list_models({"model_name": "unexpected"})
-            self.manager._active = "fixture"
-            with self.assertRaises(WebTaskError):
-                self.manager.list_models({})
-            self.manager._active = None
-            self.manager._closed = True
-            with self.assertRaises(WebTaskError):
-                self.manager.list_models({})
-            self.manager._closed = False
-            discover.assert_not_called()
 
 
 if __name__ == "__main__":

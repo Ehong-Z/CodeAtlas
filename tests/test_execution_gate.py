@@ -1,19 +1,22 @@
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from app.execution.backend import ExecutionBackend, UnavailableBackend
 from app.execution.gate import ExecutionGate
-from app.harness.runner import run_task
+from app.agent.runner import run_task
+from app.agent.persistence import PersistenceError
 from app.policy.approvals import ApprovalConflict
 from app.policy.authorization import AuthorizationContext
-from app.runtime.messages import checked_messages
-from app.runtime.model import FakeModel
+from app.models.messages import checked_messages
+from tests.fake_model import FakeModel
 from app.tools.controlled import ControlledToolRegistry
 
 
@@ -25,7 +28,7 @@ class RecordingBackend(ExecutionBackend):
         return {"name": "test-double", "network": "none"}
 
     def check(self):
-        return {"status": "ready"}
+        return {"status": "ready", "cleanup_confirmed": True}
 
     def run_tests(self, snapshot, arguments, *, cancelled=None, deadline=None):
         self.calls.append((snapshot.fingerprint, deepcopy(arguments)))
@@ -115,6 +118,27 @@ class ExecutionGateTests(unittest.TestCase):
         self.assertEqual(self.gate.approvals.inspect(operation_id)["status"], "failed")
         self.assertEqual(self.backend.calls, [])
 
+    def test_controlled_tool_boundary_mismatch_never_reaches_gate(self):
+        registry = ControlledToolRegistry(self.gate)
+        before = self.target.read_bytes()
+        requests = {
+            "run_tests": ("propose_tests", self.arguments),
+            "propose_patch": ("propose_patch", {"changes": [{"path": "tests/test_example.py", "base_sha256": hashlib.sha256(before).hexdigest(), "content": "value = 2\n"}]}),
+        }
+        for name, (method, arguments) in requests.items():
+            original = registry._specs[name]
+            for field, value in (("execution_domain", "host_read_only"), ("approval", "none")):
+                with self.subTest(tool=name, field=field), patch.object(self.gate, method) as operation:
+                    registry._specs[name] = replace(original, **{field: value})
+                    try:
+                        result = registry.execute(name, arguments)
+                    finally:
+                        registry._specs[name] = original
+                    self.assertEqual(result["error"]["code"], "execution_domain_denied")
+                    operation.assert_not_called()
+                    self.assertEqual(self.backend.calls, [])
+                    self.assertEqual(self.target.read_bytes(), before)
+
     def test_backend_exception_records_unknown_and_prevents_retry(self):
         def fail(*arguments, **options):
             raise RuntimeError("outcome unavailable")
@@ -124,7 +148,7 @@ class ExecutionGateTests(unittest.TestCase):
         self.approve(operation_id)
         self.assertEqual(self.gate.execute(operation_id)["status"], "unknown")
         self.assertEqual(self.gate.approvals.inspect(operation_id)["status"], "unknown")
-        with self.assertRaises(ApprovalConflict):
+        with self.assertRaises(PersistenceError):
             self.gate.execute(operation_id)
 
     def test_test_execution_finishes_receipt_before_patch_can_write(self):

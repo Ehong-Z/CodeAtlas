@@ -13,7 +13,8 @@ import time
 from typing import cast
 from uuid import uuid4
 
-from app.runtime.redaction import StreamingRedactor
+from app.models.redaction import StreamingRedactor
+from app.execution.process_tree import ProcessTree
 
 
 _PROCESS_OBSERVER: ContextVar[tuple[Callable[[dict[str, object]], object] | None, dict[str, str]]] = ContextVar("codeatlas_process_observer", default=(None, {}))
@@ -38,9 +39,10 @@ class ProcessResult:
     returncode: int | None
     output: bytes
     reason: str | None = None
+    cleanup_confirmed: bool = True
 
 
-def run_bounded_process(command, *, environment, input_bytes=b"", timeout_seconds=5, max_output_bytes=65536, cancelled=None, deadline=None, observer=None, context=None):
+def run_bounded_process(command, *, environment, input_bytes=b"", timeout_seconds=5, max_output_bytes=65536, cancelled=None, deadline=None, observer=None, context=None, cwd=None, managed_tree=False):
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("进程超时无效。")
     if type(max_output_bytes) is not int or not 1 <= max_output_bytes <= 1024 * 1024:
@@ -74,9 +76,19 @@ def run_bounded_process(command, *, environment, input_bytes=b"", timeout_second
         return ProcessResult(None, b"", "cancelled")
     if time.monotonic() >= expires:
         return ProcessResult(None, b"", "timeout")
+    tree = None
     try:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False, env=environment)
+        options = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=False, env=environment)
+        if cwd is not None:
+            options["cwd"] = cwd
+        if managed_tree:
+            tree = ProcessTree()
+            process = tree.start(command, **options)
+        else:
+            process = subprocess.Popen(command, **options)
     except OSError:
+        if tree is not None:
+            tree.close()
         return ProcessResult(None, b"", "spawn_failed")
     process_stdout = cast(BufferedReader, process.stdout)
     process_stdin = cast(BufferedWriter, process.stdin)
@@ -166,6 +178,7 @@ def run_bounded_process(command, *, environment, input_bytes=b"", timeout_second
                 break
     finally:
         stopped.set()
+        cleanup = tree.close() if tree is not None else True
         if process.poll() is None:
             try:
                 process.kill()
@@ -182,5 +195,5 @@ def run_bounded_process(command, *, environment, input_bytes=b"", timeout_second
                 pass
         if observer is not None:
             emit_output(output_redactor.feed(output_decoder.decode(b"", final=True)) + output_redactor.finish(), len(output))
-            emit({"type": "process_finished", "pid": process.pid, "status": "cancelled" if reason == "cancelled" else "timeout" if reason == "timeout" else "error" if reason is not None else "success" if process.returncode == 0 else "failed", "exit_code": process.returncode, "reason": reason, "output_bytes": len(output), "cleanup_confirmed": process.poll() is not None, "truncated": reason == "output_limit" or detail_remaining == 0})
-    return ProcessResult(process.returncode, bytes(output), reason)
+            emit({"type": "process_finished", "pid": process.pid, "status": "cancelled" if reason == "cancelled" else "timeout" if reason == "timeout" else "error" if reason is not None else "success" if process.returncode == 0 else "failed", "exit_code": process.returncode, "reason": reason, "output_bytes": len(output), "cleanup_confirmed": cleanup and process.poll() is not None, "truncated": reason == "output_limit" or detail_remaining == 0})
+    return ProcessResult(process.returncode, bytes(output), reason, cleanup and process.poll() is not None)

@@ -58,7 +58,7 @@ class GitHistoryTests(unittest.TestCase):
         values = {"base": b"base\n", "ours": b"ours\n", "theirs": b"theirs\n"}
         records = [(path, stage, self.object("blob", values[side])) for stage, side in enumerate(values, start=1)]
         self.index(records)
-        (self.root / path).write_text("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n", encoding="utf-8")
+        (self.root / path).write_text("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n", encoding="utf-8", newline="\n")
 
     def test_nonrepository_and_git_file_have_honest_empty_states(self):
         self.assertEqual(git_history(self.root)["error"]["code"], "not_repository")
@@ -106,7 +106,8 @@ class GitHistoryTests(unittest.TestCase):
         self.assertEqual(drafted["status"], "draft", drafted)
         self.assertEqual(drafted["patch"]["changes"][0]["content"], "theirs\n")
         self.assertEqual(drafted["patch"]["changes"][0]["base_sha256"], hashlib.sha256(before_file).hexdigest())
-        self.assertIn("+theirs", drafted["diff"])
+        self.assertIn("-<<<<<<< HEAD", drafted["diff"])
+        self.assertIn("->>>>>>> other", drafted["diff"])
         self.assertEqual((self.root / ".git" / "index").read_bytes(), before_index)
         self.assertEqual((self.root / "ordinary.txt").read_bytes(), before_file)
 

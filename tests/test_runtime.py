@@ -2,10 +2,10 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from app.runtime.messages import ProtocolError, checked_messages, decode_arguments, parse_response
-from app.runtime.model import FakeModel
-from app.harness.runner import run_task
-from app.harness.spec import AgentSpec
+from app.models.messages import ProtocolError, checked_messages, decode_arguments, parse_response
+from tests.fake_model import FakeModel
+from app.agent.runner import run_task
+from app.agent.spec import AgentSpec
 from app.tools.registry import ReadOnlyToolRegistry
 
 
@@ -120,7 +120,7 @@ class HarnessTests(unittest.TestCase):
             workspace = Path(directory)
             (workspace / "README.md").write_text("bounded content", encoding="utf-8")
             model = FakeModel([response(None, [call("one", "read_file", '{"path":"README.md"}'), call("two", "list_files")], "tool_calls")])
-            result = run_task("读取", model=model, spec=AgentSpec(max_output_chars=10), tool_registry=ReadOnlyToolRegistry(workspace))
+            result = run_task("读取", model=model, spec=AgentSpec(max_output_chars=50), tool_registry=ReadOnlyToolRegistry(workspace))
             self.assertEqual(result.status, "budget_exhausted")
             self.assertEqual(result.error_code, "output_budget_exhausted")
             self.assertEqual(result.tool_calls, 1)
@@ -147,7 +147,7 @@ class HarnessTests(unittest.TestCase):
                     return {"status": "ok", "content": "hello"}
 
             model = FakeModel([response(None, [call("one", "list_files"), call("two", "list_files"), call("three", "list_files")], "tool_calls")])
-            result = run_task("读取", model=model, spec=AgentSpec(max_output_chars=50), tool_registry=SmallRegistry(directory))
+            result = run_task("读取", model=model, spec=AgentSpec(max_output_chars=80), tool_registry=SmallRegistry(directory))
             self.assertEqual(result.status, "budget_exhausted")
             self.assertEqual(result.tool_calls, 2)
             self.assertEqual(result.model_calls, 1)

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from app.execution.backend import UnavailableBackend
 from app.execution.gate import ExecutionGate
+from app.agent.persistence import PersistenceError
 from app.policy.approvals import ApprovalConflict
 from app.policy.authorization import AuthorizationContext
 from app.tools.controlled import ControlledToolRegistry
@@ -17,7 +18,7 @@ class PatchGateTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         self.target = self.root / "example.py"
         self.original = b"user_note = 'keep'\nvalue = 1\n"
         self.target.write_bytes(self.original)
@@ -111,7 +112,7 @@ class PatchGateTests(unittest.TestCase):
         operation_id = self.proposal(arguments)
         self.approve(operation_id)
         second.write_text("second = 'user edit'\n", encoding="utf-8")
-        with self.assertRaises((ApprovalConflict, ValueError)):
+        with self.assertRaises((ApprovalConflict, ValueError, PersistenceError)):
             self.gate.execute(operation_id)
         self.assertEqual(self.target.read_bytes(), self.original)
         self.assertEqual(second.read_text(encoding="utf-8"), "second = 'user edit'\n")
@@ -217,8 +218,9 @@ class PatchGateTests(unittest.TestCase):
 
         def replace(source, destination, **options):
             nonlocal replacements
-            replacements += 1
-            if replacements == 2:
+            if Path(destination).parent == self.root:
+                replacements += 1
+            if Path(destination).parent == self.root and replacements == 2:
                 raise OSError("second file cannot be replaced")
             return original_replace(source, destination, **options)
 
@@ -228,7 +230,7 @@ class PatchGateTests(unittest.TestCase):
         self.assertEqual(self.gate.approvals.inspect(operation_id)["status"], "unknown")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "user_note = 'keep'\nvalue = 2\n")
         self.assertEqual(second.read_text(encoding="utf-8"), "second = 1\n")
-        with self.assertRaises((ApprovalConflict, ValueError)):
+        with self.assertRaises((ApprovalConflict, ValueError, PersistenceError)):
             self.gate.execute(operation_id)
 
     def test_empty_duplicate_and_unknown_patch_parameters_are_rejected(self):

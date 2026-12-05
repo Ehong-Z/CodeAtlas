@@ -8,9 +8,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from app.cli.codeatlas import main
-from app.harness.persistence import SQLiteStore, PersistenceConflict, PersistenceError
-from app.runtime.model import FakeModel
-from app.runtime.conversation import ChatConversation
+from app.agent.persistence import SQLiteStore, PersistenceConflict, PersistenceError
+from tests.fake_model import FakeModel
+from app.agent.conversation import ChatConversation
+from app.agent.skills import SkillStore
 
 
 def response(content):
@@ -26,6 +27,9 @@ class ConversationPersistenceTests(unittest.TestCase):
         self.workspace.mkdir()
         (self.workspace / "main.py").write_text("print('hello')\n", encoding="utf-8")
         self.state = self.root / "state"
+        skills = patch("app.tools.registry.SkillStore", side_effect=lambda workspace: SkillStore(workspace, home=self.root / "home"))
+        skills.start()
+        self.addCleanup(skills.stop)
 
     def invoke(self, *arguments, model=None):
         stdout, stderr = io.StringIO(), io.StringIO()

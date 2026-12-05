@@ -17,10 +17,12 @@ class GitDiffTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix=".codeatlas-git-test-", dir=Path(__file__).resolve().parent)
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        self.environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         self.executable = shutil.which("git") or str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "cmd" / "git.exe")
 
     def command(self, *arguments):
-        return subprocess.run([self.executable, "-C", str(self.root), *arguments], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        return subprocess.run([self.executable, "-C", str(self.root), *arguments], env=self.environment, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
 
     def repository(self):
         if not Path(self.executable).is_file():

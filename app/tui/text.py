@@ -3,7 +3,7 @@ import re
 
 from prompt_toolkit.utils import get_cwidth
 
-from app.runtime.redaction import redact_serialized_text
+from app.models.redaction import redact_serialized_text
 
 _ESCAPE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[@-~]")
 

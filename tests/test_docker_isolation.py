@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 from app.execution.docker import DockerBackend
 from app.execution.gate import ExecutionGate
-from app.harness.persistence import PersistenceError, SQLiteStore
-from app.harness.recovery import RecoveryManager
-from app.harness.runner import run_task
+from app.agent.persistence import PersistenceError, SQLiteStore
+from app.agent.recovery import RecoveryManager
+from app.agent.runner import run_task
 from app.policy.approvals import ApprovalConflict
 from app.policy.authorization import AuthorizationContext
-from app.runtime.model import FakeModel
+from tests.fake_model import FakeModel
 from app.tools.controlled import ControlledToolRegistry
 
 
@@ -137,6 +137,12 @@ class IsolationTests(unittest.TestCase):
         self.assertFalse(any(line.split()[1] == '00000000' for line in routes if line.split()))
         with self.assertRaises(OSError):
             socket.create_connection(('1.1.1.1', 53), timeout=0.2)
+        for address in (('10.0.0.1',443),('172.17.0.1',2375),('192.168.65.254',2376),('127.0.0.1',2375),('169.254.169.254',80)):
+            with self.subTest(address=address), self.assertRaises(OSError):
+                socket.create_connection(address, timeout=0.2)
+        os.environ['RES_OPTIONS']='attempts:1 timeout:1'
+        with self.assertRaises(OSError):
+            socket.getaddrinfo('example.com',443)
 
     def test_only_sandbox_copy_is_writable(self):
         pathlib.Path('/workspace/allowed.txt').write_text('inside sandbox')
@@ -180,6 +186,8 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(result["status"], "succeeded", result)
         self.assertTrue(result["cleanup_confirmed"])
         self.assertEqual(result["tests_run"], 7)
+        self.assertEqual(result["metrics"]["containers_created"], 1)
+        self.assertEqual(result["metrics"]["docker_commands"], 9)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "private-fixture")
         self.assertFalse((self.workspace / "allowed.txt").exists())
 
@@ -240,10 +248,21 @@ class IsolationTests(unittest.TestCase):
         result = self.execute_tests(self.registry(), pattern="test_child.py")
         self.assertEqual(result["status"], "failed", result)
         self.assertEqual(result["error"]["code"], "timeout")
+        self.assertEqual(result["diagnosis"]["category"], "timeout")
         self.assertIn("CODEATLAS_CHILD_READY", result["output"])
         self.assertTrue(result["cleanup_confirmed"])
         self.assertIsNone(result["tests_run"])
         self.assertEqual(len(self.backend.container_names), 1)
+
+    def test_real_oom_is_diagnosed_before_container_cleanup(self):
+        self.write_test("import unittest\nclass Example(unittest.TestCase):\n    def test_memory(self):\n        allocation = bytearray(512 * 1024 * 1024)\n        self.assertTrue(allocation)\n", "test_memory.py")
+        result = self.execute_tests(self.registry(), pattern="test_memory.py")
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["diagnosis"]["category"], "oom", result)
+        self.assertTrue(result["diagnosis"]["oom_killed"])
+        self.assertTrue(result["cleanup_confirmed"])
+        self.assertIsNone(result["tests_run"])
+        self.assertEqual(result["metrics"]["containers_created"], 1)
 
     def test_running_cancellation_removes_real_container_and_its_child(self):
         self.backend = self.backend_for(timeout_seconds=30)

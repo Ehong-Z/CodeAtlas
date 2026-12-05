@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.execution.gate import ExecutionGate
-from app.harness.spec import AgentSpec
+from app.agent.spec import AgentSpec
 from app.policy.authorization import AuthorizationContext
-from app.runtime.chat import ChatRunner
-from app.runtime.messages import checked_messages
-from app.runtime.model import FakeModel
-from app.runtime.model import ModelError
+from app.agent.chat import ChatRunner
+from app.models.messages import checked_messages
+from tests.fake_model import FakeModel
+from app.models.model import ModelError
 from app.tools.chat import ChatToolRegistry
 from app.tools.filesystem import read_file
 from app.tools.registry import ReadOnlyToolRegistry

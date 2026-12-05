@@ -129,6 +129,8 @@ _CONFIG_ENV = {
     "persist": "CODEATLAS_PERSIST",
     "sandbox_image_id": "CODEATLAS_SANDBOX_IMAGE_ID",
     "docker_executable": "CODEATLAS_DOCKER_EXECUTABLE",
+    "execution_mode": "CODEATLAS_EXECUTION_MODE",
+    "powershell_executable": "CODEATLAS_POWERSHELL_EXECUTABLE",
 }
 _INTEGER_SETTINGS = frozenset({"max_model_turns", "max_tool_calls", "max_output_chars"})
 
@@ -143,6 +145,12 @@ class CliSettings:
     sources: dict[str, str]
     sandbox_image_id: str | None = None
     docker_executable: str | None = None
+    execution_mode: str | None = None
+    powershell_executable: str | None = None
+
+    @property
+    def persistence_enabled(self):
+        return self.state_dir is not None
 
 
 def _absolute_path(value, base, field):
@@ -247,11 +255,13 @@ def load_cli_settings(overrides=None, environ=None, *, config_path=None, cwd=Non
         state = state or default_state
     else:
         state = None
-    for name in ("sandbox_image_id", "docker_executable"):
+    if selected.get("execution_mode") not in {None, "disabled", "local", "docker"}:
+        raise ConfigurationError("CODEATLAS_EXECUTION_MODE")
+    for name in ("sandbox_image_id", "docker_executable", "powershell_executable"):
         value = selected.get(name)
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise ConfigurationError(_CONFIG_ENV[name])
-    return CliSettings(config, workspace, state, default_state, loaded_config, sources, selected.get("sandbox_image_id"), str(setting_path("docker_executable")) if selected.get("docker_executable") is not None else None)
+    return CliSettings(config, workspace, state, default_state, loaded_config, sources, selected.get("sandbox_image_id"), str(setting_path("docker_executable")) if selected.get("docker_executable") is not None else None, selected.get("execution_mode"), str(setting_path("powershell_executable")) if selected.get("powershell_executable") is not None else None)
 
 
 CodingConfig = CodeAtlasConfig

@@ -13,6 +13,10 @@ from app.tools.git import discover_repository, git_status
 
 
 class GitToolTests(unittest.TestCase):
+    def setUp(self):
+        self.environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        self.environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
     def metadata(self, root):
         marker = root / ".git"
         marker.mkdir()
@@ -67,7 +71,7 @@ class GitToolTests(unittest.TestCase):
 
     def test_git_process_is_bound_to_authorized_repository(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             self.metadata(root)
             with self.python_git("import sys; sys.stdout.buffer.write(b'## main\\0?? README.md\\0')") as (commands, processes):
                 result = git_status(root)
@@ -178,7 +182,7 @@ class GitToolTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix=".codeatlas-git-test-", dir=Path(__file__).resolve().parent) as directory:
             root = Path(directory)
-            subprocess.run([executable, "init", "--quiet", str(root)], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+            subprocess.run([executable, "init", "--quiet", str(root)], env=self.environment, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
             (root / "README.md").write_text("project\n", encoding="utf-8")
             (root / "secret note.txt").write_text("private\n", encoding="utf-8")
             (root / "中文 笔记.md").write_text("文档\n", encoding="utf-8")
@@ -199,7 +203,7 @@ class GitToolTests(unittest.TestCase):
                 root = Path(directory)
 
                 def command(*arguments):
-                    return subprocess.run([executable, "-C", str(root), *arguments], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                    return subprocess.run([executable, "-C", str(root), *arguments], env=self.environment, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
 
                 command("init", "--quiet")
                 target = root / "ordinary.txt"

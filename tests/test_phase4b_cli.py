@@ -89,7 +89,6 @@ class Phase4bCliTests(unittest.TestCase):
     def test_check_declares_recovery_without_side_effect_replay(self):
         code, results = self.invoke("--check")
         self.assertEqual(code, 0)
-        self.assertEqual(results[-1]["stage"], "5C")
         self.assertTrue(results[-1]["recovery_supported"])
         self.assertFalse(results[-1]["recovery_replays_side_effects"])
 

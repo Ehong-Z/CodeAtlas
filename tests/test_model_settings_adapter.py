@@ -13,8 +13,7 @@ from urllib.error import HTTPError
 
 from app.cli import codeatlas as cli
 from app.core.config import CodeAtlasConfig, ConfigurationError, load_cli_settings, load_codeatlas_config
-from app.runtime.model import ModelConfigurationError, ModelError, OpenAICompatibleModel
-from app.web import __main__ as web_entry
+from app.models.model import ModelConfigurationError, ModelError, OpenAICompatibleModel
 
 
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -99,25 +98,17 @@ class ModelSettingsTests(unittest.TestCase):
                 code = cli.main(["--check", "--workspace", str(root), "--config", str(config_file), "--model-reasoning-effort", "none"])
             self.assertEqual(code, 0, "The CLI must accept the optional reasoning effort setting")
             config = run.call_args.args[2]
-            with patch("app.runtime.model.OpenAICompatibleModel") as adapter:
+            with patch("app.models.model.OpenAICompatibleModel") as adapter:
                 cli.build_chat_model(config)
             self.assertEqual(adapter.call_args.kwargs.get("reasoning_effort"), "none")
 
     def test_cli_build_chat_model_forwards_default_as_none(self):
         config = CodeAtlasConfig(model_endpoint="https://model.test/chat/completions")
-        with patch("app.runtime.model.OpenAICompatibleModel") as adapter:
+        with patch("app.models.model.OpenAICompatibleModel") as adapter:
             cli.build_chat_model(config)
         self.assertIn("reasoning_effort", adapter.call_args.kwargs)
         self.assertIsNone(adapter.call_args.kwargs["reasoning_effort"])
 
-    def test_web_entry_passes_reasoning_effort_to_shared_configuration(self):
-        with redirect_stderr(io.StringIO()), patch.object(web_entry, "load_cli_settings", side_effect=ConfigurationError("fixture")) as loader:
-            try:
-                code = web_entry.main(["--model-reasoning-effort", "none"])
-            except SystemExit:
-                self.fail("The Web entry point rejected --model-reasoning-effort")
-        self.assertEqual(code, 2)
-        self.assertEqual(loader.call_args.args[0]["model_reasoning_effort"], "none")
 
 
 class ModelRequestSettingsTests(unittest.TestCase):

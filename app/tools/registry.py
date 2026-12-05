@@ -5,18 +5,21 @@ import json
 import time
 
 from app.policy.paths import PathPolicyError, resolve_workspace_path, resolve_workspace_root
-from app.runtime.messages import ProtocolError, decode_arguments
+from app.models.messages import ProtocolError, decode_arguments
 from app.tools.filesystem import list_files, read_file
 from app.tools.git import git_status
 from app.tools.git_diff import git_diff
 from app.tools.rules import RuleLoadError, load_project_rules
 from app.tools.search import search_text
 from app.tools.operations import ReadOnlyOperations
-from app.tools.spec import ToolRegistryError, ToolSpec, register_specs
+from app.tools.spec import READ_ONLY_BOUNDARY, ToolRegistryError, ToolSpec, register_specs
+from app.tools.results import project_tool_result
+from app.models.redaction import redact_value
+from app.agent.skills import SkillStore
 
 
 class ReadOnlyToolRegistry:
-    def __init__(self, workspace_root, *, max_output_chars=12000, cancelled=None, deadline=None, operations=None):
+    def __init__(self, workspace_root, *, max_output_chars=12000, cancelled=None, deadline=None, operations=None, artifact_store=None, extra_tools=(), skills=None):
         if type(max_output_chars) is not int or not 1 <= max_output_chars <= 1_000_000:
             raise ValueError("max_output_chars 必须是有效正整数。")
         self.workspace_root = resolve_workspace_root(workspace_root)
@@ -27,7 +30,38 @@ class ReadOnlyToolRegistry:
             raise TypeError("operations 必须由可信宿主提供 ReadOnlyOperations。")
         self._operations = operations or ReadOnlyOperations()
         self._recorder = None
-        self._specs = register_specs(self._tool_specs())
+        self.artifact_store = artifact_store
+        self.execution_context = None
+        self._progress = None
+        self.skills = skills if skills is not None else SkillStore(self.workspace_root)
+        extra_tools = register_specs([*self.skills.tool_specs(min(8192, max_output_chars), self.report_progress), *extra_tools])
+        if any(not callable(spec.execute) or any(not value or value == "undeclared" for value in spec.boundary()) for spec in extra_tools.values()):
+            raise ToolRegistryError("扩展工具必须声明完整执行边界和执行函数。")
+        self._extra_boundaries = {name: spec.boundary() for name, spec in extra_tools.items()}
+        self._specs = register_specs([*self._tool_specs(), *extra_tools.values()])
+
+    @contextmanager
+    def bind_context(self, *, run_id, call_id, on_progress=None):
+        if any(not isinstance(value, str) or not value or len(value) > 128 for value in (run_id, call_id)) or (on_progress is not None and not callable(on_progress)):
+            raise ValueError("invalid_tool_context")
+        original, progress = self.execution_context, self._progress
+        self.execution_context = {"run_id": run_id, "call_id": call_id, "workspace": str(self.workspace_root)}
+        self._progress = on_progress
+        try:
+            yield self
+        finally:
+            self.execution_context, self._progress = original, progress
+
+    def report_progress(self, value):
+        if self.execution_context is None or self._progress is None or not isinstance(value, dict):
+            return
+        event = {"type": "tool_progress", **self.execution_context}
+        if isinstance(value.get("text"), str):
+            event["text"] = value["text"][:1024]
+        try:
+            self._progress(redact_value(event))
+        except Exception:
+            pass
 
     def attach_recorder(self, recorder):
         if recorder is not None and not (hasattr(recorder, "emit") or hasattr(recorder, "append_event")):
@@ -50,7 +84,8 @@ class ReadOnlyToolRegistry:
         return [spec.schema() for spec in self._specs.values()]
 
     def _tool_specs(self):
-        return [ToolSpec(**schema, execute=lambda args, name=schema["name"]: self._execute_read_only(name, args)) for schema in self._read_only_schemas()]
+        specs = [ToolSpec(**schema, execute=lambda args, name=schema["name"]: self._execute_read_only(name, args), read_scope="workspace", write_scope="none", network="none", credentials="none", cleanup="not_required") for schema in self._read_only_schemas()]
+        return specs
 
     def _read_only_schemas(self):
         return [
@@ -73,6 +108,7 @@ class ReadOnlyToolRegistry:
                 raise ProtocolError("工具参数必须是JSON对象。")
             self._check_abort()
             self._validate_args(name, args)
+            self.report_progress({"text": "工具开始处理。"})
             result = self._dispatch(name, args)
         except ProtocolError as error:
             result = self._denied("invalid_arguments", str(error))
@@ -80,6 +116,7 @@ class ReadOnlyToolRegistry:
             code = self._error_code(error)
             result = {"status": code if code in {"cancelled", "timeout"} else "denied", "error": {"code": code, "message": str(error)}}
         result = self._bound_result(result)
+        self.report_progress({"text": "工具处理结束。"})
         payload = {"tool_name": name, "status": result.get("status"), "elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
         if "error" in result:
             payload["error_code"] = result["error"]["code"]
@@ -87,6 +124,12 @@ class ReadOnlyToolRegistry:
         return result
 
     def _bound_result(self, result):
+        if self.artifact_store is not None:
+            projection = project_tool_result(result, max_model_chars=min(8192, self.max_output_chars), artifact_store=self.artifact_store)
+            value = projection["model"]
+            if projection.get("artifact_error"):
+                value["artifact_error"] = projection["artifact_error"]
+            return value
         try:
             serialized = json.dumps(result, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
@@ -100,7 +143,17 @@ class ReadOnlyToolRegistry:
         spec = self._specs.get(name)
         if spec is None:
             return self._denied("unknown_tool", f"未知工具：{name}")
-        return spec.execute(args)
+        if not self._execution_allowed(spec):
+            return self._denied("execution_domain_denied", "工具执行域或审批契约不匹配。")
+        result = spec.execute(args)
+        if name in self._extra_boundaries:
+            self._check_abort()
+        return result
+
+    def _execution_allowed(self, spec):
+        if spec.name in self._extra_boundaries:
+            return spec.boundary() == self._extra_boundaries[spec.name]
+        return spec.name in {schema["name"] for schema in self._read_only_schemas()} and spec.boundary() == READ_ONLY_BOUNDARY
 
     def _execute_read_only(self, name, args):
         if name == "list_files":
@@ -156,6 +209,8 @@ class ReadOnlyToolRegistry:
     def _record(self, event_type, **payload):
         if self._recorder is None:
             return
+        if self.execution_context is not None:
+            payload = {**payload, **{key: value for key, value in self.execution_context.items() if key != "workspace"}}
         if hasattr(self._recorder, "emit"):
             self._recorder.emit(event_type, **payload)
         else:

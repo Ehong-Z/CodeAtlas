@@ -6,11 +6,11 @@ import unittest
 
 from app.execution.backend import ExecutionBackend, UnavailableBackend
 from app.execution.gate import ExecutionGate
-from app.harness.runner import run_task
-from app.harness.spec import AgentSpec
+from app.agent.runner import run_task
+from app.agent.spec import AgentSpec
 from app.policy.authorization import AuthorizationContext
-from app.runtime.messages import checked_messages
-from app.runtime.model import FakeModel
+from app.models.messages import checked_messages
+from tests.fake_model import FakeModel
 from app.tools.controlled import ControlledToolRegistry
 
 
@@ -23,7 +23,7 @@ class FixtureBackend(ExecutionBackend):
         return {"name": "test-double", "isolation": "fixture-only"}
 
     def check(self):
-        return {"status": "ready"}
+        return {"status": "ready", "cleanup_confirmed": True}
 
     def run_tests(self, snapshot, arguments, **options):
         self.calls += 1

@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 from app.cli.codeatlas import main
 from app.execution.backend import UnavailableBackend
-from app.harness.persistence import SQLiteStore
-from app.harness.persistence import PersistenceError
-from app.runtime.model import FakeModel
+from app.agent.persistence import SQLiteStore
+from app.agent.persistence import PersistenceError
+from tests.fake_model import FakeModel
 from tests.test_coding_workflow import FixtureBackend, response
 from tests.test_phase6a_cli import TerminalBuffer
 
@@ -74,6 +74,17 @@ class ChatControlledTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(events[-1]["status"], "backend_unavailable")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "value = 1\n")
+
+    def test_shared_unknown_blocks_approved_chat_without_backend_or_patch(self):
+        from app.core.workspace_recovery import WorkspaceRecoveryRegistry
+        registry = WorkspaceRecoveryRegistry(self.workspace)
+        registry.record_intent("previous-operation", state_dir=self.root / "missing", session_id="previous-session", backend_identity={"action": "run_tests"})
+        backend = FixtureBackend([])
+        code, events, _ = self.invoke([self.patch_response()], interactive=True, backend=backend)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(events[-1]["error"]["code"], "workspace_recovery_required")
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "value = 1\n")
+        self.assertEqual(backend.calls, 0)
 
     def test_patch_and_test_need_separate_approvals_and_real_evidence(self):
         backend = FixtureBackend([0])

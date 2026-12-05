@@ -13,7 +13,7 @@ from app.policy.authorization import AuthorizationContext
 
 class PersistentExecutionTests(unittest.TestCase):
     def setUp(self):
-        self.module = importlib.import_module("app.harness.persistence")
+        self.module = importlib.import_module("app.agent.persistence")
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.parent = Path(self.directory.name)

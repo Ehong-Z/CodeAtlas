@@ -14,11 +14,12 @@ from unittest.mock import patch
 
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
-        self.assertIsNotNone(importlib.util.find_spec("app.harness.persistence"), "SQLite persistence is missing")
-        self.module = importlib.import_module("app.harness.persistence")
+        self.assertIsNotNone(importlib.util.find_spec("app.agent.persistence"), "SQLite persistence is missing")
+        self.module = importlib.import_module("app.agent.persistence")
+        self.records = importlib.import_module("app.agent.records")
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.parent = Path(self.directory.name)
+        self.parent = Path(self.directory.name).resolve()
         self.workspace = self.parent / "workspace"
         self.workspace.mkdir()
         self.state = self.parent / "state"
@@ -264,7 +265,7 @@ class PersistenceTests(unittest.TestCase):
             self.store.create_session(session_id=self.session_id, run_id="changed", workspace=str(self.workspace), policy_version="phase4a-v1")
 
     def test_checkpoint_order_uses_event_sequence_when_clock_ties(self):
-        with patch.object(self.module, "time", return_value=1000.0), patch.object(self.module, "uuid4", side_effect=["event-first", "z-checkpoint", "event-second", "a-checkpoint"]):
+        with patch.object(self.records, "time", return_value=1000.0), patch.object(self.records, "uuid4", side_effect=["event-first", "z-checkpoint", "event-second", "a-checkpoint"]):
             for count in (1, 2):
                 checkpoint = {**self.checkpoint, "budgets": {"model_calls": count}}
                 self.store.append_event(self.session_id, "model_finished", checkpoint=checkpoint)
@@ -276,7 +277,7 @@ class PersistenceTests(unittest.TestCase):
         for operation in operations:
             for status, expected in (("proposed", None), ("approved", "proposed"), ("executing", "approved")):
                 self.store.transition_operation(self.session_id, {**operation, "status": status}, checkpoint=self.checkpoint, expected_status=expected)
-        with patch.object(self.module, "time", return_value=1000.0), patch.object(self.module, "uuid4", side_effect=["event-first", "z-checkpoint", "z-receipt", "event-second", "a-checkpoint", "a-receipt"]):
+        with patch.object(self.records, "time", return_value=1000.0), patch.object(self.records, "uuid4", side_effect=["event-first", "z-checkpoint", "z-receipt", "event-second", "a-checkpoint", "a-receipt"]):
             for operation in operations:
                 self.store.transition_operation(self.session_id, {**operation, "status": "succeeded"}, checkpoint=self.checkpoint, expected_status="executing", receipt={"status": "succeeded"})
         receipts = self.store.read_session(self.session_id)["receipts"]
@@ -295,7 +296,7 @@ class PersistenceTests(unittest.TestCase):
 
 class ClosedConnectionTests(unittest.TestCase):
     def test_closed_store_cannot_supply_database_connection(self):
-        module = importlib.import_module("app.harness.persistence")
+        module = importlib.import_module("app.agent.persistence")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             workspace = root / "workspace"

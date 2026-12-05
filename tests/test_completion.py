@@ -39,8 +39,8 @@ class CompletionTests(unittest.TestCase):
         )
 
     def report(self, **options):
-        self.assertIsNotNone(importlib.util.find_spec("app.harness.completion"), "trusted completion report builder is missing")
-        module = importlib.import_module("app.harness.completion")
+        self.assertIsNotNone(importlib.util.find_spec("app.agent.completion"), "trusted completion report builder is missing")
+        module = importlib.import_module("app.agent.completion")
         return module.build_completion_report("repair value", self.gate, **options)
 
     def test_complete_report_requires_current_successful_targeted_test_evidence(self):
@@ -70,6 +70,15 @@ class CompletionTests(unittest.TestCase):
         self.assertTrue(report["is_complete"])
         self.assertEqual(report["tests"][0]["runtime"], runtime)
         self.assertEqual(report["tests"][0]["backend"], self.identity)
+
+    def test_report_keeps_sandbox_diagnosis_and_measurements(self):
+        diagnosis = {"category": "succeeded", "oom_killed": False, "exit_code": 0}
+        metrics = {"containers_created": 1, "docker_commands": 8, "duration_ms": 42.5}
+        self.history[-1]["result"].update(diagnosis=diagnosis, metrics=metrics)
+        report = self.report()
+        self.assertTrue(report["is_complete"])
+        self.assertEqual(report["tests"][0]["diagnosis"], diagnosis)
+        self.assertEqual(report["tests"][0]["metrics"], metrics)
 
     def test_latest_test_must_succeed_with_zero_exit_and_confirmed_cleanup(self):
         original = deepcopy(self.history)

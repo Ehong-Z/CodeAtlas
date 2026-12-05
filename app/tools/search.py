@@ -1,5 +1,6 @@
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 from app.policy.paths import PathPolicyError, display_workspace_path, resolve_workspace_path, resolve_workspace_root
@@ -36,13 +37,13 @@ def _error(error):
 
 
 def _iter_files(root, target, *, max_files, cancelled, deadline, state):
-    queue = [target]
+    queue = deque([target])
     while queue and state["files_scanned"] < max_files:
         abort = _abort_status(cancelled, deadline)
         if abort:
             state["abort"] = abort
             return
-        current = queue.pop(0)
+        current = queue.popleft()
         try:
             iterator = os.scandir(current)
         except OSError:
@@ -61,13 +62,13 @@ def _iter_files(root, target, *, max_files, cancelled, deadline, state):
                 if kind is None:
                     continue
                 relative = _relative_child(root, Path(entry.path))
+                if kind == "directory" and relative.name.lower() in SKIPPED_DIRECTORY_NAMES:
+                    continue
                 try:
                     resolved = resolve_workspace_path(root, relative, expect=kind)
                 except PathPolicyError:
                     continue
                 if kind == "directory":
-                    if relative.name.lower() in SKIPPED_DIRECTORY_NAMES:
-                        continue
                     queue.append(resolved)
                     continue
                 state["files_scanned"] += 1
