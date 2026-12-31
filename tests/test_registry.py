@@ -11,6 +11,21 @@ from app.tools.spec import ToolRegistryError, ToolSpec
 
 
 class RegistryTests(unittest.TestCase):
+    def test_translated_abort_errors_keep_status_and_error_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for message, expected in (("Operation cancelled.", "cancelled"),
+                                      ("Operation time budget exceeded.", "timeout"),
+                                      ("Operation timed out.", "timeout"),
+                                      ("操作已取消。", "cancelled"),
+                                      ("操作超过时间预算。", "timeout"),
+                                      ("Invalid tool argument.", "invalid_arguments")):
+                with self.subTest(message=message):
+                    registry = ReadOnlyToolRegistry(directory)
+                    with patch("app.tools.registry.list_files", side_effect=ToolRegistryError(message)):
+                        result = registry.execute("list_files", {})
+                    self.assertEqual(result["error"]["code"], expected)
+                    self.assertEqual(result["status"], expected if expected != "invalid_arguments" else "denied")
+
     def test_extra_tools_reject_duplicates_incomplete_boundaries_and_bad_arguments(self):
         spec = ToolSpec(name="lookup", description="lookup", parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
                         execute=lambda args: {"status": "ok", "query": args["query"]},
