@@ -12,6 +12,8 @@ from app.core.errors import PersistenceError, PersistenceConflict
 from app.execution.docker import PROBE_CHECKS
 from app.policy.paths import PathPolicyError, _relative_path, is_sensitive_path, resolve_workspace_root
 from app.tools.filesystem import SKIPPED_DIRECTORY_NAMES
+from app.agent.task_metrics import token_usage_from_event
+from app.agent.usage import checked_observation
 
 
 SCHEMA_VERSION = 2
@@ -26,6 +28,7 @@ _OPERATION_STATUSES = frozenset({"proposed", "approved", "executing", "succeeded
 _TERMINAL_OPERATIONS = frozenset({"succeeded", "failed", "cancelled", "unknown"})
 _STATUSES = _OPERATION_STATUSES | frozenset({"running", "started", "completed", "incomplete", "truncated", "budget_exhausted", "awaiting_approval", "denied", "unavailable", "timeout", "error", "success", "ok", "deferred", "repair_exhausted", "not_captured", "captured", "not_repository", "unborn", "stop", "tool_calls", "length", "conflict", "backend_unavailable", "interrupted"})
 _EVENT_TYPES = frozenset({"session_created", "session_updated", "message_recorded", "session_cancelled", "run_started", "run_finished", "model_started", "model_finished", "model_sample", "tool_started", "tool_finished", "tool_skipped", "approval_required", "approval_decided", "approval_resolved", "process_started", "process_output", "process_finished", "operation_changed", "operation_proposed", "operation_previewed", "operation_approved", "operation_executing", "operation_finished", "operation_cancelled", "checkpoint_created", "custom"})
+_EVENT_TYPES |= frozenset({"task_approval_requested", "task_approval_decided"})
 _BUDGET_KEYS = frozenset({"model_calls", "tool_calls", "repair_attempts", "max_model_turns", "max_tool_calls", "max_output_chars", "max_repair_attempts"})
 _INTEGER_FIELDS = _BUDGET_KEYS | frozenset({"model_call", "exit_code", "tests_run", "files_changed", "total_bytes", "size_bytes", "output_chars", "count", "visible_chars", "delta_chars", "result_chars", "detail_chars", "output_bytes", "pid", "remaining_model_calls", "remaining_tool_calls", "remaining_output_chars"})
 _BOOLEAN_FIELDS = frozenset({"is_complete", "cleanup_confirmed", "timed_out", "cancelled", "truncated"})
@@ -105,10 +108,18 @@ def _payload(value):
     for key in _INTEGER_FIELDS:
         if _integer(value.get(key), signed=key == "exit_code"):
             projected[key] = value[key]
-    for key in ("elapsed_ms", "duration_ms", "turn_duration_ms"):
+    for key in ("elapsed_ms", "duration_ms", "turn_duration_ms", "approval_wait_ms"):
         number = value.get(key)
         if isinstance(number, (int, float)) and not isinstance(number, bool) and 0 <= number <= 2**63 - 1 and math.isfinite(number):
             projected[key] = number
+    usage = token_usage_from_event(value)
+    if usage is not None:
+        projected["token_usage"] = usage
+    if "usage_observation" in value:
+        try:
+            projected["usage_observation"] = checked_observation(value["usage_observation"])
+        except ValueError:
+            pass
     if type(value.get("telemetry_version")) is int and value["telemetry_version"] == 1:
         projected["telemetry_version"] = 1
         for key in ("turn_id", "span_id", "parent_span_id", "call_id", "operation_id"):
@@ -169,6 +180,12 @@ def _payload(value):
             projected["metrics"] = measurements
     if "operation_session_id" in value:
         projected["operation_session_id"] = _identifier(value["operation_session_id"])
+    if "task_operation" in value:
+        linked = value["task_operation"]
+        if not isinstance(linked, dict) or set(linked) != {"workspace", "session_id"}:
+            raise PersistenceError("Invalid subtask operation link.")
+        projected["task_operation"] = {"workspace": str(resolve_workspace_root(linked["workspace"])),
+                                       "session_id": _identifier(linked["session_id"])}
     web_enums = {
         "web_mode": {"demo", "model", "tool"},
         "web_status": {"running", "pausing", "paused", "awaiting_approval", "cancelling", "cancelled", "incomplete", "completed", "truncated", "failed", "denied", "conflict", "unknown", "interrupted", "backend_unavailable", "budget_exhausted", "repair_exhausted"},
