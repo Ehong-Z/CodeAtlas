@@ -126,10 +126,22 @@ class GitToolTests(unittest.TestCase):
             self.metadata(root)
             started = time.monotonic()
             with self.python_git("import time; time.sleep(10)") as (_, processes):
-                result = git_status(root, timeout_seconds=3, deadline=started + 0.1)
+                with patch("app.tools.git.time") as clock:
+                    clock.monotonic.side_effect = lambda: started + (1 if processes else 0)
+                    result = git_status(root, timeout_seconds=3, deadline=started + 0.1)
+                self.assertEqual(len(processes), 1)
                 self.assertIsNotNone(processes[0].poll())
             self.assertEqual(result["error"]["code"], "timeout")
             self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_expired_deadline_does_not_spawn_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.metadata(root)
+            with patch("app.tools.git.subprocess.Popen") as popen:
+                result = git_status(root, timeout_seconds=3, deadline=time.monotonic() - 1)
+            self.assertEqual(result["error"]["code"], "timeout")
+            popen.assert_not_called()
 
     def test_nonfinite_timeout_is_rejected_before_spawning(self):
         with tempfile.TemporaryDirectory() as directory:
