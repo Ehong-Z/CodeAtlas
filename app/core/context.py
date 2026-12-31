@@ -5,7 +5,7 @@ import json
 class ContextBudget:
     def __init__(self, max_chars: int):
         if type(max_chars) is not int or max_chars <= 0:
-            raise ValueError("上下文预算必须为正整数。")
+            raise ValueError("The context budget must be a positive integer.")
         self.max_chars = max_chars
         self.used_chars = 0
 

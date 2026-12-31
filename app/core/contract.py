@@ -6,7 +6,7 @@ from uuid import uuid4
 SCHEMA_VERSION = "1"
 CONTRACT_NAME = "codeatlas-cli/v1"
 APPROVAL_EXIT_CODE = 3
-COMMANDS = ("check", "chat", "memory", "sessions", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile", "cleanup_container")
+COMMANDS = ("check", "chat", "memory", "sessions", "logs", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile", "cleanup_container")
 EXIT_CODES = {"0": "command_completed", "1": "incomplete_or_runtime_stop", "2": "arguments_configuration_or_persistence_error", "3": "awaiting_approval"}
 
 

@@ -29,8 +29,16 @@ class CodeAtlasConfig:
     max_output_chars: int = 12000
     model_reasoning_effort: str | None = None
     model_protocol: str = "openai_chat"
+    enabled_tools: tuple[str, ...] | None = None
+    recovery_budget_file: str | None = None
 
     def __post_init__(self):
+        if self.recovery_budget_file is not None and (not isinstance(self.recovery_budget_file, str)
+                or not self.recovery_budget_file.strip() or "\x00" in self.recovery_budget_file
+                or not Path(self.recovery_budget_file).is_absolute()):
+            raise ConfigurationError("CODEATLAS_RECOVERY_BUDGET_FILE")
+        if self.enabled_tools is not None and (not isinstance(self.enabled_tools, tuple) or any(not isinstance(name, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) is None for name in self.enabled_tools) or len(set(self.enabled_tools)) != len(self.enabled_tools)):
+            raise ConfigurationError("CODEATLAS_ENABLED_TOOLS")
         if not isinstance(self.model_protocol, str) or self.model_protocol not in MODEL_PROTOCOLS:
             raise ConfigurationError("CODEATLAS_MODEL_PROTOCOL")
         if self.model_endpoint is not None and (not isinstance(self.model_endpoint, str) or not self.model_endpoint.strip()):
@@ -94,6 +102,9 @@ def load_codeatlas_config(environ: Mapping[str, str] | None = None) -> CodeAtlas
         raise ConfigurationError("CODEATLAS_MODEL_NAME")
     name = raw_name.strip()
     reasoning_effort = environment_value(values, "CODEATLAS_MODEL_REASONING_EFFORT")
+    tool_names = environment_value(values, "CODEATLAS_ENABLED_TOOLS")
+    if tool_names is not None and not isinstance(tool_names, str):
+        raise ConfigurationError("CODEATLAS_ENABLED_TOOLS")
     if reasoning_effort is not None:
         if not isinstance(reasoning_effort, str):
             raise ConfigurationError("CODEATLAS_MODEL_REASONING_EFFORT")
@@ -107,6 +118,8 @@ def load_codeatlas_config(environ: Mapping[str, str] | None = None) -> CodeAtlas
         max_output_chars=integer("CODEATLAS_MAX_OUTPUT_CHARS", 12000, 1000000),
         model_reasoning_effort=reasoning_effort,
         model_protocol=environment_value(values, "CODEATLAS_MODEL_PROTOCOL", "openai_chat"),
+        enabled_tools=None if tool_names is None else tuple(name.strip() for name in tool_names.split(",")) if tool_names.strip() else (),
+        recovery_budget_file=environment_value(values, "CODEATLAS_RECOVERY_BUDGET_FILE"),
     )
 
 
@@ -116,6 +129,8 @@ def require_model_configuration(config: CodeAtlasConfig) -> None:
 
 
 _CONFIG_ENV = {
+    "recovery_budget_file": "CODEATLAS_RECOVERY_BUDGET_FILE",
+    "enabled_tools": "CODEATLAS_ENABLED_TOOLS",
     "model_protocol": "CODEATLAS_MODEL_PROTOCOL",
     "model_endpoint": "CODEATLAS_MODEL_ENDPOINT",
     "model_name": "CODEATLAS_MODEL_NAME",
@@ -181,7 +196,9 @@ def _configuration_values(path, *, required):
         if not isinstance(settings, dict) or set(settings) - set(_CONFIG_ENV):
             raise ConfigurationError("CODEATLAS_CONFIG")
         for name, value in settings.items():
-            if name == "persist":
+            if name == "enabled_tools":
+                valid = isinstance(value, list) and all(isinstance(item, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item) is not None for item in value)
+            elif name == "persist":
                 valid = type(value) is bool
             elif name in _INTEGER_SETTINGS:
                 valid = type(value) is int
@@ -222,6 +239,13 @@ def load_cli_settings(overrides=None, environ=None, *, config_path=None, cwd=Non
         if name not in CodeAtlasConfig.__dataclass_fields__ or name not in selected:
             continue
         value = selected[name]
+        if name == "recovery_budget_file":
+            base = config_location.parent if sources[name] == "config_file" else working_directory
+            value = str(_absolute_path(value, base, variable))
+        if name == "enabled_tools" and sources[name] != "environment":
+            if not isinstance(value, list) or any(not isinstance(item, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item) is None for item in value):
+                raise ConfigurationError(variable)
+            value = ",".join(value)
         if sources[name] != "environment":
             if name in _INTEGER_SETTINGS and type(value) is not int:
                 raise ConfigurationError(variable)

@@ -16,7 +16,7 @@ class ModelSettingsError(ValueError):
     status_code = 400
 
     def __init__(self):
-        super().__init__("模型配置无效，请检查接口地址、API 协议、模型名称和推理强度。")
+        super().__init__("Invalid model configuration; check the endpoint, API protocol, model name, and reasoning effort.")
 
 
 def validate_endpoint(value, protocol="openai_chat"):

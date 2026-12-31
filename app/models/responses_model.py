@@ -86,7 +86,7 @@ def _normalize(payload):
     if usage is not None:
         if not isinstance(usage, dict) or any(type(usage.get(key)) is not int or usage[key] < 0 for key in ("input_tokens", "output_tokens", "total_tokens")):
             _invalid()
-        usage = {"prompt_tokens": usage["input_tokens"], "completion_tokens": usage["output_tokens"], "total_tokens": usage["total_tokens"]}
+        usage = {"prompt_tokens": usage["input_tokens"], "completion_tokens": usage["output_tokens"], "total_tokens": usage["total_tokens"], "prompt_tokens_details": usage.get("input_tokens_details", {})}
     normalized = {"choices": [{"message": message, "finish_reason": reason}], "usage": usage}
     try:
         parse_response(normalized)
@@ -107,10 +107,10 @@ class OpenAIResponsesModel(OpenAICompatibleModel):
             if role == "assistant" and state is not None and state["protocol"] == "openai_responses":
                 data = state["data"]
                 if not isinstance(data, dict) or set(data) != {"output"}:
-                    raise ProtocolError("Responses历史状态无效。")
+                    raise ProtocolError("Invalid Responses history state.")
                 replay = _output_message(data["output"])
                 if replay.get("tool_calls", []) != message.get("tool_calls", []):
-                    raise ProtocolError("Responses历史工具状态不一致。")
+                    raise ProtocolError("Inconsistent Responses history tool state.")
                 items.extend(copy.deepcopy(data["output"]))
                 continue
             if role == "tool":
@@ -126,24 +126,24 @@ class OpenAIResponsesModel(OpenAICompatibleModel):
             payload["reasoning"] = {"effort": self.reasoning_effort}
         if tools is not None:
             if not isinstance(tools, list):
-                raise ModelConfigurationError("工具定义必须是数组。")
+                raise ModelConfigurationError("Tool definitions must be an array.")
             normalized = []
             for tool in tools:
                 if not isinstance(tool, dict) or tool.get("type", "function") != "function":
-                    raise ModelConfigurationError("仅支持function工具。")
+                    raise ModelConfigurationError("Only function tools are supported.")
                 function = tool.get("function", tool)
                 if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"].strip() or not isinstance(function.get("parameters"), dict):
-                    raise ModelConfigurationError("function工具定义无效。")
+                    raise ModelConfigurationError("Invalid function tool definition.")
                 normalized.append({"type": "function", **{name: copy.deepcopy(function[name]) for name in ("name", "description", "parameters", "strict") if name in function}})
             payload["tools"] = normalized
         if max_tokens is not None:
             if type(max_tokens) is not int or max_tokens <= 0:
-                raise ModelConfigurationError("max_tokens必须是正整数。")
+                raise ModelConfigurationError("max_tokens must be a positive integer.")
             payload["max_output_tokens"] = max_tokens
         try:
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, UnicodeError, RecursionError):
-            raise ModelConfigurationError("模型请求参数不是有效JSON。") from None
+            raise ModelConfigurationError("Model request arguments are not valid JSON.") from None
         headers, api_key = self._headers(stream=stream)
         return urllib_request.Request(self.endpoint, data=body, headers=headers, method="POST"), api_key
 
@@ -253,6 +253,9 @@ class OpenAIResponsesModel(OpenAICompatibleModel):
                     yield {"type": "tool_call_delta", "index": call["index"], "function": {"arguments": delta}}
                 elif kind in {"response.completed", "response.incomplete"}:
                     payload = event.get("response")
+                    observer = getattr(self, "_usage_observer", None)
+                    if callable(observer) and isinstance(payload, dict):
+                        observer(payload.get("usage"))
                     normalized = _normalize(payload)
                     payload = cast(dict, payload)
                     message = normalized["choices"][0]["message"]

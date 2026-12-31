@@ -99,9 +99,9 @@ class MemoryTests(unittest.TestCase):
 
     def test_save_feedback_and_duplicate_do_not_rewrite_file(self):
         with patch("app.agent.memory.MemoryStore", return_value=self.memory):
-            self.assertEqual(memory_command(self.workspace, "/remember 回答使用中文"), "已记住：回答使用中文")
+            self.assertEqual(memory_command(self.workspace, "/remember 回答使用中文"), "Remembered: 回答使用中文")
             with patch("app.agent.memory.tempfile.mkstemp", side_effect=AssertionError("duplicate must not write")):
-                self.assertEqual(memory_command(self.workspace, "/remember 回答使用中文"), "记忆已存在：回答使用中文")
+                self.assertEqual(memory_command(self.workspace, "/remember 回答使用中文"), "Memory already exists: 回答使用中文")
 
     def test_topic_search_returns_matching_lines_without_delete_ids(self):
         path = self.memory.directory("project")
@@ -126,13 +126,22 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(messages, before)
         self.assertEqual(request[-1]["content"], "当前任务")
         self.assertLessEqual(len(json.dumps(request, ensure_ascii=False)), 6000)
-        self.assertIn("早期会话摘录", str(request))
+        self.assertIn("Earlier conversation excerpts", str(request))
         self.assertIn("偏好：中文", str(request))
         checked_messages(request)
 
     def test_oversized_current_task_fails_without_truncating_it(self):
         with self.assertRaises(ProtocolError):
             model_context([{"role": "system", "content": "规则"}, {"role": "user", "content": "x" * 9000}], max_chars=3000)
+
+    def test_english_summary_marker_respects_character_budget(self):
+        from app.agent.context import summarize
+        messages = [{"role": "user", "content": "x" * 200}] * 40
+        for budget in (1, 51, 52, 53, 64, 6000):
+            with self.subTest(budget=budget):
+                result = summarize(messages, max_chars=budget)
+                self.assertLessEqual(len(result), budget)
+                self.assertNotIn("中间摘录", result)
 
     def test_sqlite_keeps_full_history_and_a_separate_summary(self):
         messages = [{"role": "system", "content": "规则"}]
