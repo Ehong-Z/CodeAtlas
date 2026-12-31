@@ -34,6 +34,26 @@ class WorktreeLifecycleTests(unittest.TestCase):
             create_worktree(self.root, self.worktrees[0], self.commit, task_id="one", approve=lambda value: True)
         self.assertTrue(self.worktrees[0].exists())
 
+    def test_macos_unicode_configuration_allows_approved_worktree_lifecycle(self):
+        for setting in ("true", "false"):
+            with self.subTest(setting=setting):
+                self.git("config", "core.precomposeUnicode", setting)
+                target = self.base / ("unicode-" + setting)
+                created = create_worktree(self.root, target, self.commit, task_id="unicode-" + setting,
+                                          approve=lambda preview: True)
+                self.assertEqual(created["baseline_commit"], self.commit)
+                self.assertEqual((target / "app/sample.py").read_bytes(), b"value = 1\n")
+                removed = remove_worktree(self.root, target, approve=lambda preview: True)
+                self.assertTrue(removed["cleanup_confirmed"])
+                self.assertEqual(self.git("config", "core.precomposeUnicode").strip(), setting)
+
+    def test_invalid_unicode_configuration_blocks_worktree_creation(self):
+        self.git("config", "core.precomposeUnicode", "arbitrary-command")
+        target = self.base / "invalid-unicode"
+        with self.assertRaises(ValueError):
+            create_worktree(self.root, target, self.commit, task_id="unicode", approve=lambda preview: True)
+        self.assertFalse(target.exists())
+
     def test_dirty_denied_and_approval_race_preserve_worktree(self):
         target = self.worktrees[0]
         with self.assertRaises(PermissionError):

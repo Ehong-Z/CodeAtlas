@@ -57,8 +57,11 @@ def _run(root, arguments, *, timeout=15, cancelled=None):
     for section in configuration.sections():
         if section not in {"core", "user"} and not section.startswith(('remote "', 'branch "')):
             raise ValueError("repository configuration unsupported for worktree mutation")
-        if section == "core" and set(configuration[section]) - {"repositoryformatversion", "filemode", "bare", "logallrefupdates", "symlinks", "ignorecase", "autocrlf"}:
+        if section == "core" and set(configuration[section]) - {"repositoryformatversion", "filemode", "bare", "logallrefupdates", "symlinks", "ignorecase", "autocrlf", "precomposeunicode"}:
             raise ValueError("repository core configuration unsupported for worktree mutation")
+    if (configuration.has_option("core", "precomposeunicode")
+            and configuration.get("core", "precomposeunicode").strip().lower() not in {"true", "false"}):
+        raise ValueError("invalid repository Unicode configuration")
     if (root / ".git" / "config.worktree").exists():
         raise ValueError("worktree configuration unsupported")
     command = [executable, "--no-pager", "--no-optional-locks",
