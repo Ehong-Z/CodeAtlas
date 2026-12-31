@@ -6,7 +6,7 @@ import tempfile
 
 from app.execution.process import run_bounded_process
 from app.policy.paths import _check_existing_components, resolve_workspace_root, resolve_workspace_path
-from app.tools.git_diff import _executable, _head, _prepare_metadata, _read_metadata, _parse_nul_paths
+from app.tools.git_diff import _copy_index, _executable, _head, _prepare_metadata, _read_metadata, _parse_nul_paths
 
 
 def worktree_identity(workspace, target):
@@ -66,8 +66,7 @@ def verify_worktree(task, workspace, *, clean=False, cancelled=None, allowed_cha
     with tempfile.TemporaryDirectory(prefix="codeatlas-worktree-check-") as directory:
         safe, objects = _prepare_metadata(root, directory)
         (safe / "HEAD").write_text(head + "\n", encoding="ascii")
-        index = _read_metadata(private, "index", 16 * 1024 * 1024)
-        (safe / "index").write_bytes(index)
+        _copy_index(private, safe / "index")
         environment["GIT_OBJECT_DIRECTORY"] = str(objects)
         command = [executable, "--no-pager", "--no-optional-locks", f"--git-dir={safe}",
                    f"--work-tree={candidate}", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]

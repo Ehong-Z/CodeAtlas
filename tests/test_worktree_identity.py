@@ -5,10 +5,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.agent.spec import AgentSpec
 from app.agent.tasks import RoleSpec, TaskSpec
 from app.agent.worktree import verify_worktree
+from app.execution.process import run_bounded_process
 from app.tools.git_diff import _executable
 
 
@@ -67,6 +69,28 @@ class WorktreeIdentityTests(unittest.TestCase):
                 target.unlink()
             else:
                 target.write_bytes(b"value = 1\n")
+
+    def test_private_index_copy_preserves_racy_timestamp(self):
+        marker = (self.target / ".git").read_text(encoding="utf-8").strip()
+        original = Path(marker.removeprefix("gitdir: ")) / "index"
+        original_bytes = original.read_bytes()
+        timestamp = 1_700_000_000_000_000_000
+        os.utime(original, ns=(timestamp, timestamp))
+        observed = []
+
+        def inspect(command, **options):
+            directory = next(value.removeprefix("--git-dir=") for value in command if value.startswith("--git-dir="))
+            copied = Path(directory) / "index"
+            observed.append(copied.stat().st_mtime_ns)
+            self.assertEqual(copied.read_bytes(), original_bytes)
+            return run_bounded_process(command, **options)
+
+        with patch("app.agent.worktree.run_bounded_process", side_effect=inspect):
+            verify_worktree(self.task, self.root, clean=True)
+        self.assertTrue(observed)
+        self.assertTrue(all(value == timestamp for value in observed))
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(original.stat().st_mtime_ns, timestamp)
 
     def test_copied_worktree_backlink_is_rejected(self):
         copied = self.base / "copied"

@@ -81,6 +81,23 @@ def _head(marker, value=None):
     raise ValueError("Git reference depth limit exceeded.")
 
 
+def _copy_index(marker, target, *, optional=False):
+    source = marker / "index"
+    try:
+        before = source.lstat()
+    except FileNotFoundError:
+        if optional:
+            return
+        raise
+    content = _read_metadata(marker, "index", MAX_INDEX_BYTES)
+    after = source.lstat()
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+    if any(getattr(before, field) != getattr(after, field) for field in fields):
+        raise ValueError("Git index metadata changed.")
+    target.write_bytes(content)
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
 def _prepare_metadata(root, directory):
     marker = root / ".git"
     object_directory = marker / "objects"
@@ -112,7 +129,6 @@ def _prepare_metadata(root, directory):
     if object_format not in {"sha1", "sha256"}:
         raise ValueError("Unsupported Git object format.")
     head = _head(marker)
-    index = _read_metadata(marker, "index", MAX_INDEX_BYTES, optional=True)
     safe = Path(directory)
     (safe / "objects").mkdir()
     (safe / "refs").mkdir()
@@ -131,8 +147,7 @@ def _prepare_metadata(root, directory):
     if object_format == "sha256":
         settings += "[extensions]\nobjectformat = sha256\n"
     (safe / "config").write_text(settings, encoding="ascii")
-    if index is not None:
-        (safe / "index").write_bytes(index)
+    _copy_index(marker, safe / "index", optional=True)
     return safe, object_directory
 
 
