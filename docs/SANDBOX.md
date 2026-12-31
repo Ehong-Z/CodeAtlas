@@ -2,6 +2,10 @@
 
 Docker 后端只运行审批后的测试快照。本机 `run_command` 使用当前用户权限，不属于此隔离边界。
 
+## WSL 与 Docker Desktop
+
+WSL 可使用 Linux 原生 Docker CLI，或显式指定工作区外现存的 Windows `docker.exe` 绝对路径。后者通过 `/usr/bin/wslpath -w` 转换每次调用的独立配置目录，并固定连接 Windows 命名管道 `npipe:////./pipe/docker_engine`；转换失败立即拒绝，不回退到宿主执行。保留 `--config`，不继承用户 Docker context、凭据与代理配置，不使用 shell 包装器或 `eval`。Docker Desktop 必须提供 Linux Engine 和已信任的本地镜像；仍以实际后端隔离探针通过为准。
+
 ## 执行与资源
 
 每次测试使用新容器。固定可信本地镜像，不自动拉取；不挂载宿主工作区，不联网，根文件系统只读，使用非 root 用户并移除 capabilities。现有资源上限继续为 256 MiB 内存、1 CPU、64 个进程、32 MiB 工作区 tmpfs 和 16 MiB `/tmp`。
