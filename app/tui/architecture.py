@@ -34,19 +34,19 @@ class ArchitectureBrowser:
             for group, files in sorted(self.groups.items()):
                 dependencies = {self.group_for[edge["target"]] for path in files for edge in self.outgoing.get(path, [])
                     if edge["target"] in self.group_for and self.group_for[edge["target"]] != group}
-                items.append(("module", group, group, f"{len(files)} 文件 · {len(dependencies)} 依赖"))
+                items.append(("module", group, group, f"{len(files)} files · {len(dependencies)} dependencies"))
             if self.external:
-                items.append(("external", "", "外部 / 未解析", f"{len({edge['target'] for edge in self.external})} 项"))
-            for section, label in (("cycles", "文件级循环"), ("errors", "解析限制")):
+                items.append(("external", "", "External / unresolved", f"{len({edge['target'] for edge in self.external})} items"))
+            for section, label in (("cycles", "File cycles"), ("errors", "Parse limitations")):
                 if (self.data or {}).get(section):
-                    items.append((section, "", label, f"{len((self.data or {})[section])} 组"))
+                    items.append((section, "", label, f"{len((self.data or {})[section])} groups"))
             return items
         if kind == "module":
             return [("file", path, PurePosixPath(path).name,
-                f"{len({edge['target'] for edge in self.outgoing.get(path, []) if edge['target'] in self.nodes})} 内部依赖")
+                f"{len({edge['target'] for edge in self.outgoing.get(path, []) if edge['target'] in self.nodes})} Internal dependencies")
                 for path in self.groups.get(identifier, [])]
         if kind == "file" and self._external(identifier):
-            return [("external", identifier, "外部 / 未解析", f"{len({edge['target'] for edge in self._external(identifier)})} 项")]
+            return [("external", identifier, "External / unresolved", f"{len({edge['target'] for edge in self._external(identifier)})} items")]
         return []
 
     def _select(self, key, fallback=0):
@@ -118,28 +118,28 @@ class ArchitectureBrowser:
         relations = defaultdict(set)
         for edge in edges:
             relations[edge[field]].add(edge.get("line", 0))
-        return [f"  {safe_text(target)} · 行 {', '.join(str(line) for line in sorted(lines))}"
+        return [f"  {safe_text(target)} · Line {', '.join(str(line) for line in sorted(lines))}"
             for target, lines in sorted(relations.items())]
 
     def render(self, data, width, height):
         self.update(data)
         width = max(1, width)
-        rows = ["项目架构 · Python 静态导入关系"]
+        rows = ["Architecture · Python static imports"]
         if data is None:
-            return "\n".join([*rows, "正在扫描；运行中可稍后 Ctrl+R 重试。"])
-        rows.append(f"{safe_text(data.get('source', '实际记录'))} · {timestamp(data.get('observed_at'))}")
+            return "\n".join([*rows, "Scanning; Ctrl+R to retry later while running."])
+        rows.append(f"{safe_text(data.get('source', 'Recorded'))} · {timestamp(data.get('observed_at'))}")
         if data.get("status") != "ok":
             error = data.get("error", {})
-            return "\n".join([*rows, f"扫描不可用 [{safe_text(error.get('code', data.get('status', 'unknown')))}]",
-                safe_text(error.get("message", data.get("reason", "Ctrl+R 重试")))])
+            return "\n".join([*rows, f"Scan unavailable [{safe_text(error.get('code', data.get('status', 'unknown')))}]",
+                safe_text(error.get("message", data.get("reason", "Ctrl+R retry")))])
         kind, identifier = self.path[-1] if self.path else ("overview", "")
-        title = {"overview": "模块概览", "module": "模块", "file": "文件依赖", "external": "外部 / 未解析",
-            "cycles": "文件级静态循环", "errors": "解析限制"}[kind]
+        title = {"overview": "Module overview", "module": "Modules", "file": "File dependencies", "external": "External / unresolved",
+            "cycles": "Static file cycles", "errors": "Parse limitations"}[kind]
         rows.append(title + (" · " + safe_text(identifier) if identifier else ""))
         if data.get("truncated"):
-            rows.append("已截断 · 以下仅为已扫描部分")
+            rows.append("Truncated · Scanned portion only")
         if data.get("errors"):
-            rows.append(f"存在 {len(data['errors'])} 项解析限制，未解析内容不推断依赖")
+            rows.append(f"Found {len(data['errors'])} Parse limitations; unparsed content has no inferred dependencies")
         rows.append("")
         items = self.items()
         if items:
@@ -147,44 +147,47 @@ class ArchitectureBrowser:
             start = max(0, min(self.selected - budget // 2, len(items) - budget))
             for index in range(start, min(start + budget, len(items))):
                 _, _, label, summary = items[index]
-                label_width = max(1, width - cell_width(summary) - 4)
+                label_width = max(12, width - cell_width(summary) - 4)
+                if width < 60:
+                    summary = summary.replace(" files", "f").replace(" dependencies", " deps").replace(" modules", "m")
+                    label_width = max(1, width - cell_width(summary) - 4)
                 rows.append(fit(("› " if index == self.selected else "  ") + fit(label, label_width) + "  " + summary, width, pad=False))
-            rows.extend(["", f"{self.selected + 1}/{len(items)} 项 · ↑↓ 选择 · Enter 进入"])
+            rows.extend(["", f"{self.selected + 1}/{len(items)} items · ↑↓ select · Enter open"])
         if kind == "overview":
-            rows.append(f"已扫描 {len(self.nodes)} 个文件 · {len(self.groups)} 个模块")
+            rows.append(f"Scanned {len(self.nodes)} files · {len(self.groups)} modules")
             if not self.nodes:
-                rows.append("未发现可展示的 Python 文件")
+                rows.append("No Python files to display")
         elif kind == "module":
             targets = sorted({self.group_for[edge["target"]] for path in self.groups[identifier]
                 for edge in self.outgoing.get(path, []) if edge["target"] in self.group_for and self.group_for[edge["target"]] != identifier})
-            rows.append("依赖模块：" + ("、".join(targets) or "无已记录的跨模块依赖"))
+            rows.append("Module dependencies: " + ("、".join(targets) or "No recorded cross-module dependencies"))
         elif kind == "file":
             outgoing = self.outgoing.get(identifier, [])
             local = [edge for edge in outgoing if edge["target"] in self.nodes]
             incoming = self.incoming.get(identifier, [])
-            rows.extend(["", "导入 · 来源行为当前文件行号", *self._relations(local, "target")])
+            rows.extend(["", "Imports · Source line in current file", *self._relations(local, "target")])
             if not local:
-                rows.append("  无已记录的内部导入")
-            rows.extend(["", "被导入 · 来源行为导入方文件行号", *self._relations(incoming, "source")])
+                rows.append("  No recorded internal imports")
+            rows.extend(["", "Imported by · Source line in importing file", *self._relations(incoming, "source")])
             if not incoming:
-                rows.append("  无已记录的导入方")
+                rows.append("  No recorded importers")
             futures = [edge for edge in outgoing if edge.get("module") == "__future__"]
             if futures:
-                rows.extend(["", "编译指令", *self._relations(futures, "module")])
+                rows.extend(["", "Compiler directives", *self._relations(futures, "module")])
         elif kind == "external":
             dependencies = defaultdict(list)
             for edge in self._external(identifier):
                 dependencies[edge["target"]].append(edge)
-            labels = {"partial": "部分解析", "ambiguous": "存在歧义", "unresolved": "未解析"}
+            labels = {"partial": "Partially parsed", "ambiguous": "Ambiguous", "unresolved": "Unresolved"}
             for target, edges in sorted(dependencies.items()):
                 name = edges[0].get("module", target)
-                resolutions = sorted({labels.get(edge.get("resolution"), "外部 / 未解析") for edge in edges})
+                resolutions = sorted({labels.get(edge.get("resolution"), "External / unresolved") for edge in edges})
                 rows.extend([safe_text(name) + " · " + "、".join(resolutions), *self._relations(edges, "source"), ""])
         elif kind == "cycles":
             for index, component in enumerate(data.get("cycles", []), 1):
-                rows.extend([f"循环组 {index}", *["  " + safe_text(path) for path in component], ""])
+                rows.extend([f"Cycle group {index}", *["  " + safe_text(path) for path in component], ""])
         elif kind == "errors":
             rows.extend(f"{safe_text(error.get('path', '.'))} · {safe_text(error.get('code', 'unknown'))}"
                 for error in data.get("errors", []))
-        rows.extend(["", "Esc 上一级" if self.path else "Esc 返回聊天", "Ctrl+R 刷新 · PgUp/PgDn 滚动"])
+        rows.extend(["", "Esc parent" if self.path else "Esc back to chat", "Ctrl+R refresh · PgUp/PgDn scroll"])
         return wrap("\n".join(rows), width)

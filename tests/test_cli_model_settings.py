@@ -73,10 +73,10 @@ class CliModelSettingsTests(unittest.TestCase):
             self.assertIsNone(settings.config.model_reasoning_effort)
             self.assertEqual(save.call_args.args[-1], "synthetic-new-key")
             self.assertNotIn("synthetic-new-key", output.getvalue())
-            self.assertIn("5. 自定义中转 / 本地服务", output.getvalue())
-            self.assertIn("选择 [5]", output.getvalue())
-            self.assertIn("接口地址 [空]", output.getvalue())
-            self.assertIn("保存前确认", output.getvalue())
+            self.assertIn("5. Custom relay / local service", output.getvalue())
+            self.assertIn("Choose [5]", output.getvalue())
+            self.assertIn("Endpoint [Empty]", output.getvalue())
+            self.assertIn("Confirm before saving", output.getvalue())
 
     def test_saved_endpoint_becomes_default_and_replacement_survives_restart(self):
         from app.cli.model_settings import ModelSettingsSession
@@ -92,7 +92,7 @@ class CliModelSettingsTests(unittest.TestCase):
                     address = f"https://{replacement}.example/v1" if replacement else ""
                     with patch("builtins.input", side_effect=["", address, "", ""]), patch("app.cli.model_settings.PromptSession.prompt", return_value=""), patch("app.cli.model_settings.create_output"), patch("app.cli.model_settings.sys.stderr", new_callable=io.StringIO) as output:
                         self.assertTrue(settings.configure())
-                    self.assertIn(f"接口地址 [https://{current}.example/v1/chat/completions]", output.getvalue())
+                    self.assertIn(f"Endpoint [https://{current}.example/v1/chat/completions]", output.getvalue())
                     self.assertEqual(settings.config.model_endpoint, f"https://{replacement or current}.example/v1/chat/completions")
                     self.assertEqual(settings.config.model_name, "keep")
 
@@ -149,7 +149,7 @@ class CliModelSettingsTests(unittest.TestCase):
             self.assertEqual(target.read_text(), original)
             self.assertEqual(settings.config.model_name, "new")
             self.assertEqual(settings.api_key, "new-secret")
-            self.assertIn("仅本次", message)
+            self.assertIn("this session only", message)
 
     def test_changed_file_and_invalid_payload_leave_everything_unchanged(self):
         from app.cli.model_settings import ModelSettingsSession
@@ -199,7 +199,7 @@ class CliModelSettingsTests(unittest.TestCase):
                     message = settings.update({"clear_api_key": True})
                 delete.assert_not_called()
                 self.assertEqual(settings.api_key, "")
-                self.assertIn("仅本次", message)
+                self.assertIn("this session only", message)
 
     def test_switching_back_loads_only_matching_system_credential(self):
         from app.cli.model_settings import ModelSettingsSession
@@ -270,7 +270,7 @@ class CliModelSettingsTests(unittest.TestCase):
             self.assertEqual(settings.config.model_name, "second")
             self.assertEqual(discover.call_args.args[1], "synthetic-list-key")
             self.assertEqual(discover.call_args.args[0].model_endpoint, "https://relay.example/v1/chat/completions")
-            self.assertIn("列表已截断", output.getvalue())
+            self.assertIn("List truncated", output.getvalue())
             self.assertNotIn("synthetic-list-key", output.getvalue())
 
     def test_model_discovery_on_changed_connection_never_uses_old_key(self):
@@ -282,7 +282,7 @@ class CliModelSettingsTests(unittest.TestCase):
                 self.assertTrue(settings.configure())
             self.assertEqual(discover.call_args.args[1], "")
             self.assertEqual(settings.config.model_name, "manual-model")
-            self.assertIn("读取模型失败", output.getvalue())
+            self.assertIn("Model list failed", output.getvalue())
             self.assertNotIn("old-secret", output.getvalue())
 
     def test_single_model_is_default_and_cancel_does_not_save_or_replace_credentials(self):
@@ -309,7 +309,7 @@ class CliModelSettingsTests(unittest.TestCase):
             self.assertEqual(discover.call_args.args[1], "new-connection-secret")
             self.assertEqual(settings.api_key, "new-connection-secret")
             self.assertEqual(settings.config.model_name, "manual")
-            self.assertIn("列表为空", output.getvalue())
+            self.assertIn("No models", output.getvalue())
             self.assertNotIn("new-connection-secret", output.getvalue())
             self.assertNotIn("old-environment-secret", output.getvalue())
 

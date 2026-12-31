@@ -12,6 +12,7 @@ from app.core.errors import PersistenceError, PersistenceConflict
 from app.execution.docker import PROBE_CHECKS
 from app.policy.paths import PathPolicyError, _relative_path, is_sensitive_path, resolve_workspace_root
 from app.tools.filesystem import SKIPPED_DIRECTORY_NAMES
+from app.models.redaction import redact_value
 from app.agent.task_metrics import token_usage_from_event
 from app.agent.usage import checked_observation
 
@@ -65,7 +66,7 @@ def _encoded(value):
     try:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError, OverflowError, RecursionError) as error:
-        raise PersistenceError("审计数据不是有效的 JSON。") from error
+        raise PersistenceError("Audit data is not valid JSON.") from error
 
 
 def _summary(value):
@@ -75,13 +76,13 @@ def _summary(value):
 
 def _identifier(value):
     if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
-        raise PersistenceError("审计记录编号无效。")
+        raise PersistenceError("Invalid audit record ID.")
     return value
 
 
 def _policy(value):
     if not isinstance(value, str) or _POLICY_VERSION.fullmatch(value) is None:
-        raise PersistenceError("审计策略版本无效。")
+        raise PersistenceError("Invalid audit policy version.")
     return value
 
 
@@ -243,9 +244,9 @@ class RecordStore:
     def _session(self, session_id):
         row = self._execute("SELECT * FROM sessions WHERE session_id=?", (_identifier(session_id),)).fetchone()
         if row is None:
-            raise PersistenceConflict("审计会话不存在。")
+            raise PersistenceConflict("Audit session not found.")
         if row["workspace"] != str(self.workspace):
-            raise PersistenceConflict("审计会话属于其他工作区。")
+            raise PersistenceConflict("The audit session belongs to another workspace.")
         return row
 
     @staticmethod
@@ -280,77 +281,77 @@ class RecordStore:
         data.update(changes)
         if 'title' not in data:
             session = self._decode(self._execute('SELECT * FROM sessions WHERE session_id=?', (event['session_id'],)).fetchone())
-            data['title'] = next((message.get('content', '')[:120] for message in session.get('conversation', {}).get('messages', []) if message.get('role') == 'user'), '聊天会话')
+            data['title'] = next((message.get('content', '')[:120] for message in session.get('conversation', {}).get('messages', []) if message.get('role') == 'user'), 'Chat session')
         self._execute("INSERT INTO task_metadata VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET updated_at=excluded.updated_at,data=excluded.data", (event['session_id'], event['created_at'], _encoded(data)))
         if not backfill:
             self._execute("UPDATE sessions SET updated_at=? WHERE session_id=?", (event['created_at'], event['session_id']))
 
     def _checkpoint(self, session, source):
         if not isinstance(source, dict):
-            raise PersistenceError("检查点必须是对象。")
+            raise PersistenceError("A checkpoint must be an object.")
         if source.get("workspace") != session["workspace"] or source.get("policy_version") != session["policy_version"]:
-            raise PersistenceConflict("检查点绑定与审计会话不一致。")
+            raise PersistenceConflict("Checkpoint binding does not match the audit session.")
         schema_version = source.get("schema_version", CHECKPOINT_SCHEMA_VERSION)
         if type(schema_version) is not int or schema_version != CHECKPOINT_SCHEMA_VERSION:
-            raise PersistenceError("检查点结构版本无效。")
+            raise PersistenceError("Invalid checkpoint schema version.")
         git_head = source.get("git_head")
         if git_head is not None and (not isinstance(git_head, str) or _GIT_HEAD.fullmatch(git_head) is None):
-            raise PersistenceError("检查点 Git 指纹无效。")
+            raise PersistenceError("Invalid checkpoint Git fingerprint.")
         git_status = source.get("git_head_status")
         if git_status not in {"captured", "not_repository", "unavailable", "unborn"}:
-            raise PersistenceError("检查点 Git 状态无效。")
+            raise PersistenceError("Invalid checkpoint Git state.")
         snapshot_hash = source.get("snapshot_sha256")
         if snapshot_hash is not None and _hash(snapshot_hash) is None:
-            raise PersistenceError("检查点快照指纹无效。")
+            raise PersistenceError("Invalid checkpoint snapshot fingerprint.")
         snapshot_status = source.get("snapshot_status", "captured" if snapshot_hash else "not_captured")
         if snapshot_status not in {"captured", "not_captured", "unavailable", "cancelled", "timeout"}:
-            raise PersistenceError("检查点快照状态无效。")
+            raise PersistenceError("Invalid checkpoint snapshot state.")
         if (snapshot_status == "captured") != (snapshot_hash is not None):
-            raise PersistenceError("检查点快照状态与指纹不一致。")
+            raise PersistenceError("Checkpoint snapshot state and fingerprint are inconsistent.")
         source_files = source.get("files", [])
         source_directories = source.get("directories", [])
         if not isinstance(source_files, list) or len(source_files) > 10000 or not isinstance(source_directories, list) or len(source_directories) > 100000:
-            raise PersistenceError("检查点路径清单无效。")
+            raise PersistenceError("Invalid checkpoint path manifest.")
         files = []
         for item in source_files:
             if not isinstance(item, dict) or _hash(item.get("sha256")) is None or not _integer(item.get("size_bytes")) or type(item.get("mode")) is not int or item["mode"] not in {0o644, 0o755}:
-                raise PersistenceError("检查点文件元数据无效。")
+                raise PersistenceError("Invalid checkpoint file metadata.")
             files.append({"path": self._manifest_path(item.get("path")), "sha256": item["sha256"], "size_bytes": item["size_bytes"], "mode": item["mode"]})
         directories = [self._manifest_path(path, directory=True) for path in source_directories]
         if len({item["path"] for item in files}) != len(files) or len(set(directories)) != len(directories):
-            raise PersistenceError("检查点路径不能重复。")
+            raise PersistenceError("Checkpoint paths must be unique.")
         if snapshot_status != "captured" and (files or directories):
-            raise PersistenceError("未捕获快照不能附带清单。")
+            raise PersistenceError("Uncaptured snapshots must not include a manifest.")
         budgets = source.get("budgets", {})
         if not isinstance(budgets, dict):
-            raise PersistenceError("检查点预算无效。")
+            raise PersistenceError("Invalid checkpoint budget.")
         projected_budgets = {}
         for key in _BUDGET_KEYS:
             if key in budgets:
                 if not _integer(budgets[key]):
-                    raise PersistenceError("检查点预算无效。")
+                    raise PersistenceError("Invalid checkpoint budget.")
                 projected_budgets[key] = budgets[key]
         result = {"workspace": session["workspace"], "schema_version": schema_version, "policy_version": session["policy_version"], "git_head": git_head, "git_head_status": git_status, "snapshot_sha256": snapshot_hash, "snapshot_status": snapshot_status, "files": files, "directories": directories, "budgets": projected_budgets}
         if "selected_paths" in source:
             selected_paths = source["selected_paths"]
             if not isinstance(selected_paths, list) or not 1 <= len(selected_paths) <= 32:
-                raise PersistenceError("检查点选择范围无效。")
+                raise PersistenceError("Invalid checkpoint selection scope.")
             selected_paths = [self._manifest_path(path, directory=True) for path in selected_paths]
             if len(set(selected_paths)) != len(selected_paths):
-                raise PersistenceError("检查点选择范围不能重复。")
+                raise PersistenceError("Checkpoint selection scopes must be unique.")
             result["selected_paths"] = selected_paths
         return result
 
     @staticmethod
     def _manifest_path(value, *, directory=False):
         if not isinstance(value, str) or not value:
-            raise PersistenceError("检查点路径无效。")
+            raise PersistenceError("Invalid checkpoint path.")
         try:
             relative = _relative_path(value)
             if relative.as_posix() != value or (value == "." and not directory) or is_sensitive_path(relative) or any(part.casefold() in SKIPPED_DIRECTORY_NAMES or part.casefold() in {".migration-backups", ".document-backups"} for part in relative.parts):
-                raise PersistenceError("检查点路径不允许记录。")
+                raise PersistenceError("The checkpoint path cannot be recorded.")
         except PathPolicyError as error:
-            raise PersistenceError("检查点路径不允许记录。") from error
+            raise PersistenceError("The checkpoint path cannot be recorded.") from error
         return value
 
     def _write_checkpoint(self, session, event, checkpoint):
@@ -361,14 +362,14 @@ class RecordStore:
         session_id, run_id = _identifier(session_id), _identifier(run_id)
         policy_version = _policy(policy_version)
         if str(resolve_workspace_root(workspace)) != str(self.workspace):
-            raise PersistenceConflict("会话工作区与数据库绑定不一致。")
+            raise PersistenceConflict("The session workspace does not match the database binding.")
         task_summary = _summary(task)
         data = {"task_sha256": task_summary["sha256"], "task_size_bytes": task_summary["size_bytes"]}
         created_at = time()
         with self._transaction():
             self.check_new_work()
             if self._execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,)).fetchone() is not None:
-                raise PersistenceConflict("审计会话编号已存在。")
+                raise PersistenceConflict("The audit session ID already exists.")
             self._execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (session_id, run_id, str(self.workspace), policy_version, "running", 0, created_at, created_at, _encoded(data)))
             self._write_event(session_id, "session_created", {"status": "running"})
             result = self._decode(self._session(session_id))
@@ -384,23 +385,23 @@ class RecordStore:
 
     def _operation(self, session, source):
         if not isinstance(source, dict):
-            raise PersistenceError("操作审计数据无效。")
+            raise PersistenceError("Invalid operation audit data.")
         operation_id = _identifier(source.get("operation_id"))
         for key in ("run_id", "workspace", "policy_version"):
             if source.get(key) != session[key]:
-                raise PersistenceConflict("操作绑定与审计会话不一致。")
+                raise PersistenceConflict("Operation binding does not match the audit session.")
         action, status = source.get("action"), source.get("status")
         if not isinstance(action, str) or action not in _ACTIONS or not isinstance(status, str) or status not in _OPERATION_STATUSES:
-            raise PersistenceError("操作动作或状态不受支持。")
+            raise PersistenceError("Unsupported operation action or state.")
         arguments = _summary(source.get("arguments", {}))
         target_snapshot = _hash(source.get("target_snapshot"))
         if target_snapshot is None:
-            raise PersistenceConflict("操作目标快照指纹无效。")
+            raise PersistenceConflict("Invalid operation target snapshot fingerprint.")
         identity = _summary({key: source.get(key) for key in ("session_id", "actor", "run_id", "workspace", "policy_version", "created_at", "ttl_seconds")})
         data = {"operation_id": operation_id, "action": action, "run_id": session["run_id"], "workspace": session["workspace"], "policy_version": session["policy_version"], "identity_sha256": identity["sha256"], "arguments_sha256": arguments["sha256"], "arguments_size_bytes": arguments["size_bytes"], "target_snapshot_sha256": target_snapshot}
         return data, status
 
-    def transition_operation(self, session_id, operation, *, checkpoint, receipt=None, expected_status=None, event_type="operation_changed"):
+    def transition_operation(self, session_id, operation, *, checkpoint, receipt=None, expected_status=None, event_type="operation_changed", completion_evidence=None):
         with self._transaction():
             session = self._session(session_id)
             data, status = self._operation(session, operation)
@@ -408,48 +409,62 @@ class RecordStore:
             previous = self._execute("SELECT * FROM operations WHERE operation_id=?", (operation_id,)).fetchone()
             if expected_status is None:
                 if previous is not None or status != "proposed" or receipt is not None:
-                    raise PersistenceConflict("只能首次记录 proposed 操作。")
+                    raise PersistenceConflict("Only proposed operations may be recorded initially.")
                 revision = 0
                 self._execute("INSERT INTO operations VALUES (?, ?, ?, ?, ?, ?)", (operation_id, session_id, data["action"], status, revision, _encoded(data)))
             else:
                 preview = expected_status == status == "proposed" and event_type == "operation_previewed" and receipt is None
                 if previous is None or previous["session_id"] != session_id or previous["status"] != expected_status or not (preview or status in _TRANSITIONS.get(expected_status, set())):
-                    raise PersistenceConflict("操作状态已变化或转换不被允许。")
+                    raise PersistenceConflict("Operation state changed or the transition is not allowed.")
                 if json.loads(previous["data"]) != data:
-                    raise PersistenceConflict("操作不可变身份、参数或目标发生变化。")
+                    raise PersistenceConflict("Immutable operation identity, arguments, or target changed.")
                 revision = previous["revision"] + 1
                 changed = self._execute("UPDATE operations SET status=?, revision=? WHERE operation_id=? AND session_id=? AND status=? AND revision=?", (status, revision, operation_id, session_id, expected_status, previous["revision"]))
                 if changed.rowcount != 1:
-                    raise PersistenceConflict("操作状态更新发生冲突。")
+                    raise PersistenceConflict("Operation state update conflict.")
             if receipt is None and isinstance(operation, dict) and operation.get("receipt") is not None:
                 receipt = operation["receipt"]
             if receipt is not None and status not in _TERMINAL_OPERATIONS:
-                raise PersistenceConflict("执行回执只能关联终态。")
+                raise PersistenceConflict("Execution receipts may be linked only to terminal states.")
             if expected_status == "executing" and status in _TERMINAL_OPERATIONS and not isinstance(receipt, dict):
-                raise PersistenceError("执行终态必须附带持久化回执。")
+                raise PersistenceError("Execution terminal states must include a persisted receipt.")
             if receipt is not None:
                 if not isinstance(receipt, dict):
-                    raise PersistenceError("执行回执必须是对象。")
+                    raise PersistenceError("Execution receipts must be objects.")
                 receipt_status = receipt.get("status")
                 if receipt_status != status and not (status == "failed" and receipt_status == "unavailable"):
-                    raise PersistenceConflict("执行回执与操作终态不一致。")
+                    raise PersistenceConflict("The execution receipt does not match the operation terminal state.")
             event = self._write_event(session_id, event_type, {"status": status, "action": data["action"]}, operation_id=operation_id, revision=revision)
             self._write_checkpoint(session, event, checkpoint)
             if receipt is not None:
                 if not isinstance(receipt, dict):
-                    raise PersistenceError("执行回执必须是对象。")
+                    raise PersistenceError("Execution receipts must be objects.")
                 projected = _payload(receipt)
                 self._execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)", (str(uuid4()), session_id, operation_id, event["event_id"], time(), _encoded(projected)))
+            if completion_evidence is not None:
+                if expected_status != "executing" or receipt is None:
+                    raise PersistenceError("Completion evidence must be bound to an execution receipt.")
+                from app.models.redaction import redact_serialized_text
+                encoded = _encoded(completion_evidence)
+                if len(encoded.encode("utf-8")) > 1024 * 1024:
+                    raise PersistenceError("Completion evidence exceeds the budget.")
+                # Redaction may make historical source unverifiable; restoration then fails closed.
+                evidence = json.loads(redact_serialized_text(encoded))
+                session_data = json.loads(session["data"])
+                session_data.setdefault("completion_evidence", []).append(evidence)
+                if len(_encoded(session_data).encode("utf-8")) > 4 * 1024 * 1024:
+                    raise PersistenceError("Session completion evidence exceeds the budget.")
+                self._execute("UPDATE sessions SET data=? WHERE session_id=?", (_encoded(session_data), session_id))
             result = {**data, "session_id": session_id, "status": status, "revision": revision}
         return result
 
     def update_session(self, session_id, *, status, payload=None, checkpoint=None, event_type="session_updated"):
         if not isinstance(status, str) or status not in _STATUSES:
-            raise PersistenceError("会话状态不受支持。")
+            raise PersistenceError("Unsupported session state.")
         with self._transaction():
             session = self._session(session_id)
             if session["status"] != "running":
-                raise PersistenceConflict("审计会话已经结束。")
+                raise PersistenceConflict("The audit session has ended.")
             event = self._write_event(session_id, event_type, {"status": status, "payload": payload})
             if checkpoint is not None:
                 self._write_checkpoint(session, event, checkpoint)
@@ -478,14 +493,14 @@ class RecordStore:
     @staticmethod
     def _read_limit(value, maximum):
         if type(value) is not int or not 1 <= value <= maximum:
-            raise PersistenceError("历史读取预算无效。")
+            raise PersistenceError("Invalid history read budget.")
         return value
 
     def _session_metadata(self, session_id):
         columns = "session_id,run_id,workspace,policy_version,status,revision,created_at,updated_at"
         row = self._execute(f"SELECT {columns} FROM sessions WHERE session_id=?", (_identifier(session_id),)).fetchone()
         if row is None or row["workspace"] != str(self.workspace):
-            raise PersistenceConflict("审计会话不存在或属于其他工作区。")
+            raise PersistenceConflict("The audit session does not exist or belongs to another workspace.")
         return dict(row)
 
     def list_sessions_page(self, *, limit=50, before=None, policy_version=None):
@@ -507,7 +522,7 @@ class RecordStore:
                     if anchor['updated_at'] != stamp:
                         raise ValueError()
                 except (ValueError, TypeError, OverflowError, PersistenceError) as error:
-                    raise PersistenceError('历史游标无效或已过期。') from error
+                    raise PersistenceError('The history cursor is invalid or expired.') from error
                 query += ' AND (sessions.updated_at<? OR (sessions.updated_at=? AND sessions.session_id>?))'
                 parameters.extend((stamp, stamp, session_id))
             query += ' ORDER BY sessions.updated_at DESC,sessions.session_id LIMIT ?'
@@ -546,7 +561,7 @@ class RecordStore:
     def read_events_page(self, session_id, *, after=-1, limit=50):
         limit = self._read_limit(limit, 200)
         if type(after) is not int or not -1 <= after < 2**63:
-            raise PersistenceError('事件游标无效。')
+            raise PersistenceError('Invalid event cursor.')
         with self._transaction(write=False):
             self._session_metadata(session_id)
             rows = self._execute('SELECT * FROM events WHERE session_id=? AND sequence>? ORDER BY sequence LIMIT ?', (session_id, after, limit + 1)).fetchall()
@@ -556,7 +571,7 @@ class RecordStore:
     @staticmethod
     def _request_key(request_id_sha256, scope):
         if _hash(request_id_sha256) is None or not isinstance(scope, str) or not (scope == 'create' or scope.startswith('continue:') and _IDENTIFIER.fullmatch(scope[9:])):
-            raise PersistenceError('请求编号或作用域无效。')
+            raise PersistenceError('Invalid request ID or scope.')
 
     def find_request(self, request_id_sha256, scope):
         self._request_key(request_id_sha256, scope)
@@ -567,7 +582,7 @@ class RecordStore:
     def register_request(self, request_id_sha256, payload_sha256, scope, session_id):
         self._request_key(request_id_sha256, scope)
         if _hash(payload_sha256) is None:
-            raise PersistenceError('请求内容摘要无效。')
+            raise PersistenceError('Invalid request content digest.')
         with self._transaction():
             self._session_metadata(session_id)
             self._execute('INSERT INTO requests VALUES (?,?,?,?,?)', (str(self.workspace), scope, request_id_sha256, payload_sha256, session_id))
@@ -600,7 +615,7 @@ class RecordStore:
         """Read at most limit latest projected events, in sequence order."""
         limit = self._read_limit(limit, 1000)
         if event_type is not None and event_type not in _EVENT_TYPES:
-            raise PersistenceError("历史事件类型无效。")
+            raise PersistenceError("Invalid historical event type.")
         with self._transaction(write=False):
             self._session_metadata(session_id)
             events, truncated = self._record_page("events", session_id, limit, event_type=event_type)
@@ -622,25 +637,59 @@ class RecordStore:
         result["truncated"] = any(result["truncation"].values())
         return result
 
-    def save_conversation(self, session_id, *, messages, turns, checkpoint, expected_revision=None, status="running"):
+    def claim_recovery_attempt(self, session_id):
+        """Consume a retry identity durably; a crash never renews its allowance."""
+        with self._transaction():
+            session = self._session(session_id)
+            data = json.loads(session["data"])
+            from app.agent.recovery_attempt import RecoveryAttempt
+            attempt = RecoveryAttempt.restore(data.get("recovery_attempt"))
+            if attempt.attempt_id != session_id or data.get("recovery_claimed"):
+                raise PersistenceConflict("The recovery attempt has started or its identity does not match.")
+            data["recovery_claimed"] = True
+            changed = self._execute("UPDATE sessions SET revision=revision+1, data=? WHERE session_id=? AND revision=?",
+                                    (_encoded(data), session_id, session["revision"]))
+            if changed.rowcount != 1:
+                raise PersistenceConflict("Recovery attempt authorization conflict.")
+            return self._decode(self._session(session_id))
+
+    def save_conversation(self, session_id, *, messages, turns, checkpoint, expected_revision=None, status="running", plan=None, task_batch=None, recovery_attempt=None):
         """Atomically save a redacted chat history and its checkpoint.
 
         Chat data uses a separate validator from hash-only audit payloads.
         """
         session_id = _identifier(session_id)
         if type(turns) is not int or not 0 <= turns <= 2**63 - 1:
-            raise PersistenceError("聊天会话数据无效。")
+            raise PersistenceError("Invalid chat session data.")
         if not isinstance(status, str) or status not in _STATUSES:
-            raise PersistenceError("聊天会话状态不受支持。")
+            raise PersistenceError("Unsupported chat session state.")
         from app.agent.conversation import CHAT_POLICY_VERSION, safe_messages
         with self._transaction():
             session = self._session(session_id)
             if session["policy_version"] != CHAT_POLICY_VERSION or self._execute("SELECT 1 FROM operations WHERE session_id=?", (session_id,)).fetchone() is not None:
-                raise PersistenceConflict("只有只读聊天会话可以保存聊天历史。")
+                raise PersistenceConflict("Only read-only chat sessions may save chat history.")
             if expected_revision is not None and session["revision"] != expected_revision:
-                raise PersistenceConflict("聊天会话已被其他进程更新。")
+                raise PersistenceConflict("The chat session was updated by another process.")
             messages = safe_messages(messages)
             data = json.loads(session["data"])
+            if recovery_attempt is not None:
+                from app.agent.recovery_attempt import RecoveryAttempt
+                attempt = RecoveryAttempt.restore(recovery_attempt)
+                if attempt.attempt_id != session_id or attempt.source_session_id == session_id:
+                    raise PersistenceError("Invalid recovery attempt session identity.")
+                previous = data.get("recovery_attempt")
+                if previous is not None and previous != attempt.export():
+                    raise PersistenceConflict("Recovery source binding cannot be changed.")
+                data["recovery_attempt"] = attempt.export()
+            if plan is not None:
+                from app.agent.plan import PlanState
+                # Validate without converting a live executing phase into approval.
+                checked_plan = PlanState(redact_value(plan)).export()
+                checked_plan["phase"] = plan["phase"]
+                data["plan"] = checked_plan
+            if task_batch is not None:
+                from app.agent.scheduler import TaskScheduler
+                data["task_batch"] = TaskScheduler.restore_state(redact_value(task_batch), interrupted=False)
             from app.agent.context import summarize
             data["conversation"] = {"messages": messages, "turns": turns, "summary": summarize(messages[1:])}
             event = self._write_event(session_id, "session_updated", {"status": status, "turns": turns})
@@ -650,7 +699,7 @@ class RecordStore:
                 (status, time(), _encoded(data), session_id, session["revision"]),
             )
             if changed.rowcount != 1:
-                raise PersistenceConflict("聊天会话更新发生冲突。")
+                raise PersistenceConflict("Chat session update conflict.")
             return self._decode(self._session(session_id))
 
     def recover_operation(self, session_id, operation_id, *, status, checkpoint, receipt=None, expected_status="executing", event_type="operation_recovered"):
@@ -658,26 +707,26 @@ class RecordStore:
         session_id = _identifier(session_id)
         operation_id = _identifier(operation_id)
         if status not in _TERMINAL_OPERATIONS or status not in {"cancelled", "unknown"}:
-            raise PersistenceError("恢复终态无效。")
+            raise PersistenceError("Invalid recovery terminal state.")
         allowed_recovery = {"proposed": "cancelled", "approved": "cancelled", "executing": "unknown"}
         if expected_status not in allowed_recovery or allowed_recovery[expected_status] != status:
-            raise PersistenceError("恢复前状态无效。")
+            raise PersistenceError("Invalid pre-recovery state.")
         with self._transaction():
             session = self._session(session_id)
             row = self._execute("SELECT * FROM operations WHERE operation_id=? AND session_id=?", (operation_id, session_id)).fetchone()
             if row is None:
-                raise PersistenceConflict("审计操作不存在。")
+                raise PersistenceConflict("Audit operation not found.")
             if row["status"] != expected_status:
-                raise PersistenceConflict("操作状态已变化，恢复决策失效。")
+                raise PersistenceConflict("Operation state changed; the recovery decision is no longer valid.")
             if not isinstance(receipt, dict) or receipt.get("status") != status:
-                raise PersistenceError("恢复回执无效。")
+                raise PersistenceError("Invalid recovery receipt.")
             revision = row["revision"] + 1
             changed = self._execute(
                 "UPDATE operations SET status=?, revision=? WHERE operation_id=? AND session_id=? AND status=? AND revision=?",
                 (status, revision, operation_id, session_id, expected_status, row["revision"]),
             )
             if changed.rowcount != 1:
-                raise PersistenceConflict("恢复状态更新发生冲突。")
+                raise PersistenceConflict("Recovery state update conflict.")
             event = self._write_event(session_id, event_type, {"status": status, "action": row["action"]}, operation_id=operation_id, revision=revision)
             self._write_checkpoint(session, event, checkpoint)
             self._execute(

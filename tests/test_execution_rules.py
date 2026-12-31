@@ -4,6 +4,20 @@ from app.agent.execution_rules import RepairState, controlled_stop
 
 
 class ExecutionRulesTests(unittest.TestCase):
+    def test_reported_test_failure_allows_repair_only_with_execution_evidence(self):
+        result = {"status": "failed", "exit_code": 1, "cleanup_confirmed": True,
+                  "tests_run": 1, "error": {"code": "test_failed"}}
+        state = RepairState()
+        self.assertFalse(state.observe("run_tests", result))
+        self.assertTrue(state.pending)
+        for changed in ({"cleanup_confirmed": False}, {"tests_run": 0},
+                        {"tests_run": True}, {"exit_code": 0},
+                        {"error": {"code": "timeout"}}):
+            with self.subTest(changed=changed):
+                state = RepairState()
+                self.assertTrue(state.observe("run_tests", {**result, **changed}))
+                self.assertFalse(state.pending)
+
     def test_repair_budget_counts_every_successful_patch_until_valid_tests(self):
         state = RepairState()
         state.observe("run_tests", {"status": "failed", "exit_code": 1, "cleanup_confirmed": True})

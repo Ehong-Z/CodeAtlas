@@ -247,14 +247,14 @@ def format_event(event: Mapping[str, object]) -> str:
             if resource.get(key):
                 lines.append(f"{key}={_safe_text(resource[key])}")
     if event.get("requires_confirmation") and event.get("confirmation"):
-        lines.append("同一工作区和状态目录确认：--cleanup-container " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")) + " --confirm-cleanup " + _safe_text(event["confirmation"]))
+        lines.append("Confirm in the same workspace and state directory: --cleanup-container " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")) + " --confirm-cleanup " + _safe_text(event["confirmation"]))
     if event.get("status") == "abandoned" and event.get("cleanup_confirmed") is True and event.get("requires_reconciliation") is False:
-        lines.append("容器清理已确认；原操作结果仍未知。新请求需要重新审批。")
+        lines.append("Container cleanup confirmed; original outcome remains unknown. New requests require fresh approval.")
     if event.get("next_action") == "reconcile":
-        lines.append("完成清理登记：--reconcile " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")))
+        lines.append("Record completed cleanup: --reconcile " + _safe_text(event.get("session_id", "")) + " " + _safe_text(event.get("operation_id", "")))
     cleanup_arguments = event.get("cleanup_preview_arguments")
     if isinstance(cleanup_arguments, (list, tuple)):
-        lines.append("预览遗留容器：" + " ".join(_safe_text(argument) for argument in cleanup_arguments))
+        lines.append("Preview leftover containers: " + " ".join(_safe_text(argument) for argument in cleanup_arguments))
     lines.extend(_diff_summary(event))
     return _bounded("\n".join(lines), _MAX_EVENT_CHARS)
 

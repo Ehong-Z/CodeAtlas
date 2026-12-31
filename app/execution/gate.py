@@ -16,9 +16,9 @@ from app.tools.patches import apply_prepared_patch, prepare_patch
 
 
 class ExecutionGate:
-    def __init__(self, context, backend, *, clock=None, cancelled=None, deadline=None, store=None):
+    def __init__(self, context, backend, *, clock=None, cancelled=None, deadline=None, store=None, retain_completion_evidence=False):
         if not isinstance(backend, ExecutionBackend):
-            raise TypeError("backend 必须实现 ExecutionBackend。")
+            raise TypeError("backend must implement ExecutionBackend.")
         self.policy = ExecutionPolicy(context)
         self.workspace = context.workspace
         self.recovery_registry = WorkspaceRecoveryRegistry(context.workspace)
@@ -33,10 +33,12 @@ class ExecutionGate:
         self._denied = set()
         self._patches = {}
         self._history = []
+        self._inherited_history = []
         self._originals = {}
         self._run_started = False
         self._lock = threading.RLock()
         self.store = store
+        self._retain_completion_evidence = retain_completion_evidence
         self._persistence_broken = False
         if self.store is not None:
             self.store.create_session(session_id=self.approvals.session_id, run_id=context.run_id, workspace=context.workspace, policy_version=context.policy_version)
@@ -47,22 +49,23 @@ class ExecutionGate:
 
     def _check_persistence(self):
         if self._persistence_broken:
-            raise PersistenceError("当前执行入口已冻结，请核对操作回执。")
+            raise PersistenceError("The current execution gate is frozen; reconcile operation receipts.")
 
     def _checkpoint(self, snapshot=None, *, snapshot_status=None, selected_paths=None):
         context = self.policy.context
         return build_checkpoint(context.workspace, context.policy_version, snapshot=snapshot, snapshot_status=snapshot_status, selected_paths=selected_paths)
 
-    def _persist(self, operation, *, expected_status, snapshot=None, checkpoint=None, receipt=None, event_type):
+    def _persist(self, operation, *, expected_status, snapshot=None, checkpoint=None, receipt=None, event_type, completion_evidence=None):
         self._check_persistence()
         if self.store is None:
             return
         try:
             checkpoint = checkpoint if checkpoint is not None else self._checkpoint(snapshot)
-            self.store.transition_operation(self.approvals.session_id, operation, checkpoint=checkpoint, receipt=receipt, expected_status=expected_status, event_type=event_type)
+            options = {"completion_evidence": completion_evidence} if completion_evidence is not None else {}
+            self.store.transition_operation(self.approvals.session_id, operation, checkpoint=checkpoint, receipt=receipt, expected_status=expected_status, event_type=event_type, **options)
         except Exception as error:
             self.freeze()
-            raise PersistenceError("操作状态未能持久化，当前执行入口已冻结。") from error
+            raise PersistenceError("Operation state could not be persisted; the current execution gate is frozen.") from error
 
     def _post_checkpoint(self, action, request):
         paths = [change["path"] for change in request["changes"]] if action == "apply_patch" else request.get("paths", [])
@@ -99,7 +102,7 @@ class ExecutionGate:
         with self._lock:
             self._check_persistence()
             if self._run_started or self._history:
-                raise ValueError("执行入口已用于一次 Run，不能将旧证据用于新任务。")
+                raise ValueError("The execution gate has already been used for a run; old evidence cannot be reused for a new task.")
             self._run_started = True
 
     @workspace_writer
@@ -153,11 +156,11 @@ class ExecutionGate:
     def preview(self, operation_id, *, emit):
         def display(operation):
             if operation["action"] == "apply_patch":
-                emit({"operation": operation, "diff": self._patches[operation_id].diff, "effects": {"workspace_modified": True, "execution": False, "deletions": False}})
+                emit({"policy_decision": self.policy.decide(operation["action"]), "operation": operation, "diff": self._patches[operation_id].diff, "effects": {"workspace_modified": True, "execution": False, "deletions": False}})
             elif operation["action"] == "run_command":
-                emit({"operation": operation, "command": deepcopy(operation["arguments"]), "effects": {"workspace_modified": True, "execution": "local_user_command", "network": "inherited", "permissions": "当前用户权限，可修改工作区外文件；不是沙盒"}})
+                emit({"policy_decision": self.policy.decide(operation["action"]), "operation": operation, "command": deepcopy(operation["arguments"]), "effects": {"workspace_modified": True, "execution": "local_user_command", "network": "inherited", "permissions": "Current user permissions; may modify files outside the workspace; not a sandbox"}})
             else:
-                emit({"operation": operation, "manifest": deepcopy(self._manifests[operation_id]), "effects": {"workspace_modified": False, "host_mounts": False, "network": "none", "execution": "untrusted_python_tests_in_container"}})
+                emit({"policy_decision": self.policy.decide(operation["action"]), "operation": operation, "manifest": deepcopy(self._manifests[operation_id]), "effects": {"workspace_modified": False, "host_mounts": False, "network": "none", "execution": "untrusted_python_tests_in_container"}})
 
         with self._lock:
             self._check_persistence()
@@ -193,32 +196,32 @@ class ExecutionGate:
         self._check_persistence()
         operation = self.approvals.inspect(operation_id)
         if operation["status"] not in {"proposed", "approved"}:
-            raise ApprovalConflict("操作已经处理，不能再次确认或执行。")
+            raise ApprovalConflict("The operation is already processed and cannot be confirmed or executed again.")
         if operation_id not in self._requests:
-            raise ApprovalConflict("操作不属于当前执行入口。")
+            raise ApprovalConflict("The operation does not belong to this execution gate.")
         context = self.policy.context
         if any(operation[name] != getattr(context, name) for name in ("actor", "run_id", "workspace", "policy_version")):
-            raise ApprovalConflict("执行入口授权已变化。")
+            raise ApprovalConflict("Execution gate authorization changed.")
         if self.policy.decide(operation["action"])["status"] != "approval_required":
-            raise ApprovalConflict("当前入口没有执行权限。")
+            raise ApprovalConflict("The current gate has no execution permission.")
         if operation["action"] == "apply_patch":
             plan = self._patches[operation_id]
             if self._requests[operation_id] != plan.request() or operation["arguments"] != {"request": plan.request()}:
-                raise ApprovalConflict("补丁参数已变化。")
+                raise ApprovalConflict("Patch arguments changed.")
             return plan.verify(cancelled=self.cancelled, deadline=self.deadline), {"request": plan.request()}
         if operation["action"] == "run_command":
             request = self.policy.normalize_command(deepcopy(self._requests[operation_id]))
             parameters = {"request": request, "backend": self.backend.identity()}
             if parameters != operation["arguments"]:
-                raise ApprovalConflict("命令或 Shell 已变化，必须重新审批。")
+                raise ApprovalConflict("The command or shell changed; fresh approval is required.")
             return None, parameters
         request = self.policy.normalize_tests(deepcopy(self._requests[operation_id]))
         parameters = {"request": request, "backend": self.backend.identity()}
         if json.dumps(parameters, sort_keys=True, allow_nan=False) != json.dumps(operation["arguments"], sort_keys=True, allow_nan=False):
-            raise ApprovalConflict("执行参数或隔离配置已变化。")
+            raise ApprovalConflict("Execution arguments or isolation configuration changed.")
         snapshot = capture_snapshot(context.workspace, request["paths"], cancelled=self.cancelled, deadline=self.deadline)
         if snapshot.fingerprint != operation["target_snapshot"]:
-            raise ApprovalConflict("工作区已变化，必须重新预览与审批。")
+            raise ApprovalConflict("The workspace changed; a new preview and approval are required.")
         return snapshot, parameters
 
     @workspace_writer
@@ -259,7 +262,7 @@ class ExecutionGate:
                 self.recovery_registry.record_intent(operation_id, state_dir=getattr(self.store, "state_directory", None), session_id=self.approvals.session_id, backend_identity={"action": action, "backend": self.backend.identity() if action in {"run_tests", "run_command"} else {"name": "host_patch"}}, store=self.store)
             except Exception as error:
                 self.freeze()
-                raise PersistenceError("执行意图未能可靠提交，当前入口已冻结。") from error
+                raise PersistenceError("Execution intent could not be reliably committed; the current gate is frozen.") from error
             self._persist(operation, expected_status="approved", snapshot=snapshot, event_type="operation_executing")
             try:
                 context = ExecutionContext(
@@ -278,7 +281,7 @@ class ExecutionGate:
                     else:
                         result = self.backend.run_tests(snapshot, deepcopy(parameters["request"]), cancelled=self.cancelled, deadline=self.deadline)
                 if not isinstance(result, dict) or result.get("status") not in {"succeeded", "failed", "cancelled", "unknown", "unavailable"}:
-                    raise ValueError("执行后端结果无效。")
+                    raise ValueError("Invalid execution backend result.")
                 if action in {"run_tests", "run_command"} and result["status"] != "unavailable" and result.get("cleanup_confirmed") is not True:
                     result = {**result, "status": "unknown"}
                 encoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
@@ -294,7 +297,10 @@ class ExecutionGate:
             try:
                 if self.store is not None:
                     checkpoint = self._post_checkpoint(action, parameters["request"])
-                    self._persist({**operation, "status": terminal}, expected_status="executing", checkpoint=checkpoint, receipt=receipt, event_type="operation_finished")
+                    evidence = {"operation_id": operation_id, "action": action, "request": deepcopy(parameters["request"]),
+                                "result_json": json.dumps(result, ensure_ascii=False, allow_nan=False), "backend": self.backend.identity() if action in {"run_tests", "run_command"} else None,
+                                "originals": {path: original.decode("utf-8") for path, original in self._patches[operation_id].originals} if action == "apply_patch" else {}} if self._retain_completion_evidence else None
+                    self._persist({**operation, "status": terminal}, expected_status="executing", checkpoint=checkpoint, receipt=receipt, event_type="operation_finished", completion_evidence=evidence)
                 else:
                     self.recovery_registry.commit_memory_receipt(operation_id, receipt)
                 if terminal == "unknown":
@@ -314,7 +320,72 @@ class ExecutionGate:
 
     def evidence(self):
         with self._lock:
-            return deepcopy(self._history)
+            return deepcopy(self._inherited_history + self._history)
+
+    def restore_evidence(self, sessions):
+        """Restore receipts from the caller's linked chat sessions, never approvals."""
+        with self._lock:
+            if self._run_started or self._history or self._inherited_history:
+                raise PersistenceError("Completion evidence can be restored only into a fresh execution gate.")
+            history: list[dict] = []
+            originals: dict[str, bytes] = {}
+            seen: set[str] = set()
+            try:
+                for records in sessions:
+                    session = records["session"]
+                    context = self.policy.context
+                    if session["workspace"] != context.workspace or session["policy_version"] != context.policy_version:
+                        raise ValueError("Historical evidence workspace or policy mismatch.")
+                    operations = {item["operation_id"]: item for item in records["operations"]}
+                    receipts = {item["operation_id"]: item for item in records["receipts"]}
+                    for item in session.get("completion_evidence", []):
+                        identifier, action = item["operation_id"], item["action"]
+                        if identifier in seen or len(history) >= 256:
+                            raise ValueError("Historical evidence is duplicated or exceeds the budget.")
+                        seen.add(identifier)
+                        operation, receipt = operations[identifier], receipts[identifier]
+                        if operation["session_id"] != session["session_id"] or receipt["session_id"] != session["session_id"]:
+                            raise ValueError("Historical operation session mismatch.")
+                        if action not in {"apply_patch", "run_tests", "run_command"} or operation["action"] != action:
+                            raise ValueError("Historical action mismatch.")
+                        if self.policy.decide(action)["status"] != "approval_required":
+                            raise ValueError("The current policy does not permit the historical action.")
+                        parameters = {"request": item["request"]}
+                        if action != "apply_patch":
+                            parameters["backend"] = item["backend"]
+                        encoded = json.dumps(parameters, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                        if hashlib.sha256(encoded.encode("utf-8")).hexdigest() != operation["arguments_sha256"]:
+                            raise ValueError("Historical argument hash mismatch.")
+                        raw = item["result_json"]
+                        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != receipt.get("result_sha256"):
+                            raise ValueError("Historical receipt hash mismatch.")
+                        result = json.loads(raw)
+                        terminal = "failed" if result["status"] == "unavailable" else result["status"]
+                        if terminal not in {"succeeded", "failed", "cancelled"} or terminal != operation["status"] or result["status"] != receipt["status"]:
+                            raise ValueError("The historical operation has no definitive receipt.")
+                        if receipt["snapshot_sha256"] != operation["target_snapshot_sha256"]:
+                            raise ValueError("Historical target snapshot mismatch.")
+                        if action == "apply_patch":
+                            changes = item["request"]["changes"]
+                            if set(item["originals"]) != {change["path"] for change in changes}:
+                                raise ValueError("Historical original files are incomplete.")
+                            for change in changes:
+                                original = item["originals"][change["path"]].encode("utf-8")
+                                if hashlib.sha256(original).hexdigest() != change["base_sha256"]:
+                                    raise ValueError("Historical original file hash mismatch.")
+                                originals.setdefault(change["path"], original)
+                        result.update(operation_id=identifier, session_id=session["session_id"], snapshot_sha256=receipt["snapshot_sha256"])
+                        history.append({"action": action, "request": deepcopy(item["request"]), "result": result, "backend": deepcopy(item["backend"])})
+                    executed = {event.get("operation_id") for event in records["events"] if event.get("status") == "executing"}
+                    missing = {identifier for identifier in set(receipts) - seen
+                               if not (operations[identifier]["status"] == receipts[identifier].get("status") == "cancelled" and identifier not in executed)}
+                    if missing:
+                        # Legacy receipts cannot prove source changes or supersede earlier tests.
+                        history.append({"action": "historical_evidence_unavailable", "result": {"status": "unknown"}})
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                raise PersistenceError("Historical completion evidence could not be verified; no execution permissions or side effects were restored.") from error
+            self._inherited_history = history
+            self._originals = originals
 
     def change_summary(self):
         with self._lock:
@@ -322,7 +393,7 @@ class ExecutionGate:
 
     def _change_summary(self):
         expected = {}
-        for record in self._history:
+        for record in self._inherited_history + self._history:
             if record["action"] == "apply_patch":
                 for change in record["request"]["changes"]:
                     if change["path"] in record["result"].get("changed_files", []):
@@ -343,7 +414,7 @@ class ExecutionGate:
             for line in delta:
                 differences.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
             if sum(len(item) for item in differences) > 128 * 1024:
-                raise ValueError("本轮累计 Diff 超过预算。")
+                raise ValueError("The cumulative diff for this turn exceeds the budget.")
         return {"changed_files": changed, "diff": "".join(differences), "conflicts": conflicts}
 
     def close(self):

@@ -21,28 +21,28 @@ from tests.test_tui_sessions import Output, finish
 class StateRulesPresentationTests(unittest.TestCase):
     def test_rules_show_exact_allowed_transitions_in_stable_order(self):
         text = render_view("explain", TerminalState(argument="state", status="running"), 80)
-        self.assertIn("操作状态 · 转换规则\n以下为允许发生的转换。", text)
+        self.assertIn("Operation states · Transition rules\nAllowed transitions are shown below.", text)
         self.assertEqual([line for line in text.splitlines() if "→" in line], [
-            "已提议  → 已批准 / 已取消", "已批准  → 执行中 / 已取消",
-            "执行中  → 成功 / 失败 / 已取消 / 结果未知"])
-        self.assertIn("终态：成功 / 失败 / 已取消 / 结果未知。", text)
-        self.assertIn("结果未知需要核对；取消不代表已经撤销产生的影响。", text)
-        self.assertIn("实际记录：/tools 或 /session ID", text)
+            "Proposed  → Approved / Cancelled", "Approved  → Executing / Cancelled",
+            "Executing  → Succeeded / Failed / Cancelled / Unknown"])
+        self.assertIn("Terminal states: Succeeded / Failed / Cancelled / Unknown.", text)
+        self.assertIn("Unknown outcomes need reconciliation; cancellation does not undo side effects.", text.replace("\n", ""))
+        self.assertIn("Recorded evidence: /tools or /session ID", text)
         self.assertNotIn("当前聊天状态", text)
         self.assertNotIn("running", text)
         self.assertNotIn("┌", text)
-        self.assertEqual(dict(EXPLAIN_SECTIONS)["state"], "操作状态 · 转换规则说明")
+        self.assertEqual(dict(EXPLAIN_SECTIONS)["state"], "Operation states · Transition rules")
 
     def test_rules_read_current_definitions_and_sanitize_unknown_state_names(self):
         transitions = {"executing": {"succeeded", "future\x1b[2Jstate"}, "proposed": {"executing"}, "succeeded": set()}
         with patch.dict(_TRANSITIONS, transitions, clear=True):
             text = render_view("explain", TerminalState(argument="state"), 80)
-        self.assertIn("已提议  → 执行中", text)
-        self.assertIn("执行中  → 成功 / futurestate", text)
-        self.assertIn("终态：成功 / futurestate。", text)
-        self.assertNotIn("已批准", text)
-        self.assertNotIn("已取消 /", text)
-        self.assertNotIn("成功  →", text)
+        self.assertIn("Proposed  → Executing", text)
+        self.assertIn("Executing  → Succeeded / futurestate", text)
+        self.assertIn("Terminal states: Succeeded / futurestate.", text)
+        self.assertNotIn("Approved", text)
+        self.assertNotIn("Cancelled /", text)
+        self.assertNotIn("Succeeded  →", text)
         self.assertNotIn("\x1b", text)
 
     def test_rules_fit_terminal_width_and_stack_narrow_transitions(self):
@@ -51,7 +51,7 @@ class StateRulesPresentationTests(unittest.TestCase):
             with self.subTest(width=width):
                 text = render_view("explain", state, width)
                 self.assertTrue(all(cell_width(line) <= width - 4 for line in text.splitlines()))
-                self.assertEqual("已提议\n  → " in text, width < 60)
+                self.assertEqual("Proposed\n  → " in text, width < 60)
                 if width >= 80:
                     self.assertLessEqual(len(text.splitlines()), 12)
 
@@ -64,17 +64,17 @@ class StateRulesInteractionTests(unittest.IsolatedAsyncioTestCase):
             ui.app.ttimeoutlen = .01
             ui.app.timeoutlen = .05
             ui.draft.buffer.document = Document("保留中文草稿", 2)
-            ui.state.notice = "检查完成；显示实际采集时间"
+            ui.state.notice = "Inspection complete; actual observation time shown"
             with patch.object(ui.controller, "submit") as submit, patch.object(ui.controller, "request_view") as request:
                 task = asyncio.create_task(ui.app.run_async())
                 try:
                     await wait_until(lambda: ui.app.is_running)
                     self.assertTrue(ui.command("/explain"))
                     ui.app.invalidate()
-                    pipe.send_text("操作状态\r")
-                    await wait_until(lambda: not ui.palette_open and "以下为允许发生的转换" in ui.body.text)
+                    pipe.send_text("state\r")
+                    await wait_until(lambda: not ui.palette_open and "Allowed transitions are shown below." in ui.body.text)
                     self.assertTrue(ui.app.layout.has_focus(ui.body))
-                    self.assertEqual(ui._status().strip(), "规则说明 · Esc 返回")
+                    self.assertEqual(ui._status().strip(), "State rules · Esc back")
                     for columns in (40, 80, 120):
                         output.columns = columns
                         ui.app.invalidate()
@@ -88,7 +88,7 @@ class StateRulesInteractionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("规则说明", ui._status())
                     self.assertTrue(ui.command("/explain state"))
                     ui.app.invalidate()
-                    await wait_until(lambda: "以下为允许发生的转换" in ui.body.text)
+                    await wait_until(lambda: "Allowed transitions are shown below." in ui.body.text)
                     submit.assert_not_called()
                     request.assert_not_called()
                     self.assertFalse(ui.controller.active.is_set())
@@ -102,18 +102,18 @@ class StateRulesInteractionTests(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertTrue(ui.command("/explain state"))
                 ui.state.apply({"type": "view_loaded", "key": "status", "data": {"status": "ok"}})
-                self.assertEqual(ui._status().strip(), "规则说明 · Esc 返回")
+                self.assertEqual(ui._status().strip(), "State rules · Esc back")
                 ui.state.apply({"type": "worker_error", "error_code": "fixture_error", "message": "保留真实运行错误"})
                 self.assertIn("fixture_error: 保留真实运行错误", ui._status())
                 self.assertTrue(ui.command("/explain state"))
                 self.assertIn("保留真实运行错误", ui._status())
                 ui.state.error, ui.state.notice = "", ""
                 ui.state.status, ui.state.operation_session_id = "unknown", "operation-session"
-                self.assertIn("/reconcile 检查操作结果", ui._status())
-                self.assertIn("结果待核对", ui._status())
+                self.assertIn("/reconcile inspect outcome", ui._status())
+                self.assertIn("Unknown outcome", ui._status())
                 ui.state.status, ui.state.operation_session_id = "incomplete", None
                 ui.controller.active.set()
-                self.assertIn("运行中", ui._status())
+                self.assertIn("Running", ui._status())
                 ui.controller.active.clear()
                 ui.state.view, ui.state.argument = "approval", ""
                 ui.state.apply({"type": "approval", "preview": {"operation": {"operation_id": "exact-id"}}})
@@ -125,7 +125,7 @@ class StateRulesInteractionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ui.app.layout.has_focus(ui.approval))
                 self.assertEqual(ui.draft.text, "保留草稿")
                 self.assertEqual(ui.draft.buffer.cursor_position, 2)
-                self.assertIn("等待审批", ui._status())
+                self.assertIn("Awaiting approval", ui._status())
             finally:
                 ui.controller.active.clear()
                 ui.controller.shutdown(wait=True)

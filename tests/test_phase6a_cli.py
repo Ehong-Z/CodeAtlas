@@ -48,7 +48,7 @@ class Phase6aCliTests(unittest.TestCase):
             self.assertNotIn("/thinking", str(second.requests))
             self.assertNotIn("/view", str(second.requests))
             self.assertNotIn("/recover", str(second.requests))
-            self.assertEqual(stderr.getvalue().count("未知命令"), 3)
+            self.assertEqual(stderr.getvalue().count("Unknown command"), 3)
             self.assertNotIn("synthetic-secret", stdout.getvalue() + stderr.getvalue())
 
     def test_configure_model_rejects_non_tty_without_prompting(self):

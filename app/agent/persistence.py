@@ -54,21 +54,21 @@ def validate_state_directory(state_directory, *, workspace):
         workspace = resolve_workspace_root(workspace)
         raw = os.fspath(state_directory)
         if not isinstance(raw, str) or not raw or "\x00" in raw:
-            raise PersistenceError("状态目录无效。")
+            raise PersistenceError("Invalid state directory.")
         _reject_device_or_unc(raw)
         _reject_bad_component_names(raw)
         if ":" in ntpath.splitdrive(raw)[1]:
-            raise PersistenceError("状态目录不允许 ADS 路径。")
+            raise PersistenceError("ADS paths are not allowed for the state directory.")
         candidate = Path(os.path.abspath(os.path.expanduser(raw)))
         _check_existing_components(candidate)
         directory = candidate.resolve()
         if directory.is_relative_to(workspace) or workspace.is_relative_to(directory):
-            raise PersistenceError("状态目录必须独立位于工作区之外。")
+            raise PersistenceError("The state directory must be separate and outside the workspace.")
         return directory
     except PersistenceError:
         raise
     except (OSError, PathPolicyError, ValueError, RuntimeError) as error:
-        raise PersistenceError("状态目录无效。") from error
+        raise PersistenceError("Invalid state directory.") from error
 
 
 class SQLiteStore(_RecordStore):
@@ -80,10 +80,10 @@ class SQLiteStore(_RecordStore):
         if state_max_bytes is None:
             raw_budget = os.environ.get('CODEATLAS_STATE_MAX_BYTES', str(256 * 1024 * 1024))
             if not re.fullmatch(r'[0-9]{1,12}', raw_budget):
-                raise PersistenceError('状态容量配置无效。')
+                raise PersistenceError('Invalid state capacity configuration.')
             state_max_bytes = int(raw_budget)
         if type(state_max_bytes) is not int or not 1 <= state_max_bytes <= 64 * 1024**3:
-            raise PersistenceError('状态容量配置无效。')
+            raise PersistenceError('Invalid state capacity configuration.')
         self.state_max_bytes = state_max_bytes
         try:
             self.workspace = resolve_workspace_root(workspace)
@@ -95,7 +95,7 @@ class SQLiteStore(_RecordStore):
             raise
         except (OSError, sqlite3.Error, PathPolicyError, ValueError, RuntimeError) as error:
             self.close()
-            raise PersistenceError("无法安全打开状态数据库。") from error
+            raise PersistenceError("Cannot safely open the state database.") from error
 
     def _open(self):
         if self.read_only:
@@ -105,13 +105,13 @@ class SQLiteStore(_RecordStore):
             self._connection = sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True, timeout=10, isolation_level=None, check_same_thread=False)
             self._connection.row_factory = sqlite3.Row
             if self._database.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-                raise PersistenceError("状态数据库版本不受支持。")
+                raise PersistenceError("Unsupported state database version.")
             self._validate_schema()
             return
         self.state_directory.mkdir(parents=True, exist_ok=True)
         _check_existing_components(self.state_directory)
         if not self.state_directory.is_dir():
-            raise PersistenceError("状态目录不是普通目录。")
+            raise PersistenceError("The state directory is not a regular directory.")
         self.db_path = self.state_directory / "state.sqlite3"
         self._validate_paths()
         existed = self.db_path.exists()
@@ -125,9 +125,9 @@ class SQLiteStore(_RecordStore):
         version = self._database.execute("PRAGMA user_version").fetchone()[0]
         tables = self._database.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
         if version not in (1, SCHEMA_VERSION) and (existed or version != 0 or tables):
-            raise PersistenceError("状态数据库版本不受支持。")
+            raise PersistenceError("Unsupported state database version.")
         if self._database.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise PersistenceError("状态数据库已损坏。")
+            raise PersistenceError("The state database is corrupted.")
         if existed:
             self._validate_schema(version=version)
         self._database.execute("PRAGMA foreign_keys=ON")
@@ -143,7 +143,7 @@ class SQLiteStore(_RecordStore):
                 self._database.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self._validate_schema()
         if self._database.execute("PRAGMA foreign_key_check").fetchall():
-            raise PersistenceError("状态数据库关联损坏。")
+            raise PersistenceError("State database relationships are corrupted.")
 
     def _execute(self, query, parameters=()):
         return self._database.execute(query, parameters)
@@ -152,7 +152,7 @@ class SQLiteStore(_RecordStore):
     def _database(self) -> sqlite3.Connection:
         connection = self._connection
         if connection is None:
-            raise PersistenceError("状态数据库已关闭。")
+            raise PersistenceError("The state database is closed.")
         return connection
 
     @staticmethod
@@ -169,51 +169,51 @@ class SQLiteStore(_RecordStore):
                 if candidate.exists():
                     metadata = candidate.lstat()
                     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                        raise PersistenceError("数据库与辅助文件必须是独立普通文件。")
+                        raise PersistenceError("The database and auxiliary files must be standalone regular files.")
             if hasattr(self, "_database_identity") and self._identity(self.db_path) != self._database_identity:
-                raise PersistenceError("状态数据库文件身份已变化。")
+                raise PersistenceError("State database file identity changed.")
         except (OSError, PathPolicyError) as error:
-            raise PersistenceError("状态数据库路径不安全。") from error
+            raise PersistenceError("Unsafe state database path.") from error
 
     def _validate_schema(self, *, version=SCHEMA_VERSION):
         schema = _SCHEMA_V1 if version == 1 else _SCHEMA
         expected_tables = {statement.split()[2] for statement in schema}
         tables = {row[0] for row in self._database.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         if tables != expected_tables:
-            raise PersistenceError("状态数据库结构不受支持。")
+            raise PersistenceError("Unsupported state database schema.")
         for table, expected in _COLUMNS.items():
             if table not in expected_tables:
                 continue
             columns = {row[1] for row in self._database.execute(f"PRAGMA table_info({table})")}
             if columns != expected:
-                raise PersistenceError("状态数据库字段不受支持。")
+                raise PersistenceError("Unsupported state database fields.")
         actual = {row[0]: row[1] for row in self._database.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         for statement in schema:
             name = statement.split()[2]
             if " ".join(actual[name].split()) != " ".join(statement.split()):
-                raise PersistenceError("状态数据库约束不受支持。")
+                raise PersistenceError("Unsupported state database constraints.")
         if self._database.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
-            raise PersistenceError("状态数据库不允许附加触发器。")
+            raise PersistenceError("Additional triggers are not allowed in the state database.")
         if version == SCHEMA_VERSION:
             indexes = {row[0]: row[1] for row in self._database.execute("SELECT name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")}
             for statement in _INDEXES:
                 actual_index = indexes.get(statement.split()[2], '')
                 if ' '.join(actual_index.replace('IF NOT EXISTS ', '').split()) != ' '.join(statement.split()):
-                    raise PersistenceError('状态数据库分页索引不受支持。')
+                    raise PersistenceError('Unsupported state database pagination index.')
 
     def _migrate_v1(self):
         # Keep the old database intact for downgrade; old binaries reject schema 2.
         self.check_new_work()
         size = self.db_path.stat().st_size
         if self._state_bytes() + size >= self.state_max_bytes or shutil.disk_usage(self.state_directory).free < 1024**3 + 32 * 1024**2 + size:
-            raise PersistenceError('迁移前完整备份空间不足，原库未修改。')
+            raise PersistenceError('Insufficient space for a complete backup before migration; the original database was not modified.')
         backup = self.state_directory / f"schema1-backup-{uuid4().hex}.sqlite3"
         descriptor = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
         with closing(sqlite3.connect(backup)) as target:
             self._database.backup(target)
             if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                raise PersistenceError("迁移前备份核对失败。")
+                raise PersistenceError("Backup verification failed before migration.")
         with self._transaction():
             for statement in _SCHEMA[len(_SCHEMA_V1):]:
                 self._database.execute(statement)
@@ -231,7 +231,7 @@ class SQLiteStore(_RecordStore):
                         try:
                             self._database.execute("INSERT INTO requests VALUES (?,?,?,?,?)", (row['workspace'], scope, event['web_request_id_sha256'], event['web_request_sha256'], event['session_id']))
                         except sqlite3.IntegrityError as error:
-                            raise PersistenceError('旧请求编号存在歧义；迁移已回滚，请保留备份并人工核对重复请求。') from error
+                            raise PersistenceError('Legacy request IDs are ambiguous; migration was rolled back. Retain the backup and manually reconcile duplicate requests.') from error
                     seen.add(event['session_id'])
             self._database.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         self._validate_schema()
@@ -240,14 +240,14 @@ class SQLiteStore(_RecordStore):
     def _transaction(self, *, write=True):
         with (nullcontext() if self.read_only else workspace_write_scope(self.workspace)), self._lock:
             if self._connection is None:
-                raise PersistenceError("状态数据库已关闭。")
+                raise PersistenceError("The state database is closed.")
             nested = self._transaction_depth > 0
             savepoint = f"nested{self._transaction_depth}"
             try:
                 self._validate_paths()
                 if not self.read_only and write and not nested:
                     if self._state_bytes() >= self.state_max_bytes + RECOVERY_RESERVE_BYTES or not self._disk_available(RECOVERY_RESERVE_BYTES):
-                        raise PersistenceError('持久写入恢复预算不足，保留已有证据。')
+                        raise PersistenceError('Insufficient persistence recovery budget; existing evidence is retained.')
                 self._database.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN" if self.read_only or not write else "BEGIN IMMEDIATE")
                 self._transaction_depth += 1
                 try:
@@ -258,7 +258,7 @@ class SQLiteStore(_RecordStore):
                 if write and not self.read_only and not nested:
                     pending = max(0, self._database.execute('PRAGMA page_count').fetchone()[0] * self._database.execute('PRAGMA page_size').fetchone()[0] - self.db_path.stat().st_size)
                     if self._state_bytes() + pending > self.state_max_bytes + RECOVERY_RESERVE_BYTES or not self._disk_available(RECOVERY_RESERVE_BYTES + pending):
-                        raise PersistenceError('持久写入超过恢复预算，事务未提交。')
+                        raise PersistenceError('The persistent write exceeds the recovery budget; the transaction was not committed.')
                 self._database.execute(f"RELEASE {savepoint}" if nested else "COMMIT")
             except BaseException as error:
                 try:
@@ -268,11 +268,11 @@ class SQLiteStore(_RecordStore):
                             self._database.execute(f"RELEASE {savepoint}")
                 except sqlite3.Error as rollback_error:
                     self.close()
-                    raise PersistenceError("审计事务回滚失败，数据库连接已关闭。") from rollback_error
+                    raise PersistenceError("Audit transaction rollback failed; the database connection is closed.") from rollback_error
                 if isinstance(error, PersistenceError):
                     raise
                 if isinstance(error, (sqlite3.Error, OSError, ValueError, TypeError)):
-                    raise PersistenceError("审计事务失败，未提交状态。") from error
+                    raise PersistenceError("Audit transaction failed; state was not committed.") from error
                 raise
 
     def atomic(self):
@@ -294,7 +294,7 @@ class SQLiteStore(_RecordStore):
         self._validate_paths()
         total = self._state_bytes()
         if total >= self.state_max_bytes or not self._disk_available(1024**3 + RECOVERY_RESERVE_BYTES):
-            raise PersistenceError('状态或磁盘预算不足，拒绝新任务；已有审计与未知操作证据保留。')
+            raise PersistenceError('Insufficient state or disk budget; new tasks are denied. Existing audit and unknown-operation evidence is retained.')
 
     def _disk_available(self, minimum):
         from app.core.workspace_lock import workspace_control_directory

@@ -15,6 +15,8 @@ from app.execution.gate import ExecutionGate
 from app.policy.authorization import AuthorizationContext
 from app.agent.execution_rules import RepairState, controlled_stop
 from app.agent.spec import AgentSpec
+from app.agent.task_metrics import token_usage
+from app.agent.plan import PLAN_EXAMPLE, PlanState, scope_check
 from app.agent.persistence import PersistenceError
 from app.agent.completion import build_completion_report
 from app.policy.approvals import ApprovalConflict
@@ -44,7 +46,13 @@ def create_chat_gate(workspace, backend, *, actor, run_id, store=None, cancelled
             else {"apply_patch", "run_tests"}
         ),
     )
-    return ExecutionGate(context, backend, store=store, cancelled=cancelled)
+    return ExecutionGate(
+        context,
+        backend,
+        store=store,
+        cancelled=cancelled,
+        retain_completion_evidence=True,
+    )
 
 
 @dataclass
@@ -62,9 +70,10 @@ class ChatTurn:
 
 
 class ChatStop(Exception):
-    def __init__(self, status, code):
+    def __init__(self, status, code, *, usage=None):
         self.status = status
         self.code = code
+        self.usage = usage
 
 
 class ChatRunner:
@@ -81,25 +90,34 @@ class ChatRunner:
         approval_handler=None,
         on_detail=None,
         memory=None,
+        plan_state=None,
+        on_plan_change=None,
+        task_batch=None,
+        on_task_change=None,
     ):
         self.model = model
         self.workspace = workspace
         self.spec = spec or AgentSpec()
         self.tool_registry = tool_registry
         self.memory = memory
+        self.plan = plan_state if plan_state is not None else PlanState()
+        self.on_plan_change = on_plan_change
+        self.task_batch = task_batch
+        self.on_task_change = on_task_change
+        self.observe_task_model: Any = None
         if on_event is not None and not callable(on_event):
-            raise TypeError("on_event必须是可调用对象。")
+            raise TypeError("on_event must be callable.")
         self.on_event = on_event
         if on_detail is not None and not callable(on_detail):
-            raise TypeError("on_detail必须是可调用对象。")
+            raise TypeError("on_detail must be callable.")
         self.on_detail = on_detail
         if approval_handler is not None and not callable(approval_handler):
-            raise TypeError("approval_handler必须是可调用对象。")
+            raise TypeError("approval_handler must be callable.")
         self.approval_handler = approval_handler
         self.messages: list[dict[str, Any]] = [
             {
                 "role": "system",
-                "content": "你是受控的本地编码 Agent。只允许调用当前工具注册表。修改文件、隔离测试或本机命令只能通过当前工具提议，由本地用户逐项预览和审批；禁止自行批准。run_command 使用工具描述指定的实际 Shell 语法。",
+                "content": "You are a controlled local coding agent. Use only the current tool registry. Propose file changes, isolated tests, or local commands only through the current tools, for individual preview and approval by the local user; never approve your own operations. run_command must use the actual shell syntax specified in the tool description.",
             }
         ]
         self._used_call_ids: set[str] = set()
@@ -110,13 +128,125 @@ class ChatRunner:
         self._active_call_id = None
         self._visible_chars = 0
 
+    def run_tasks(
+        self,
+        tasks,
+        *,
+        parent_task_id,
+        execute_command,
+        model_factory,
+        registry_factory,
+        accept_result,
+        approval_handler=None,
+        on_state=None,
+        cancelled=None,
+        checkpoint_candidate=None,
+        prepare_candidate=None,
+        resume=False,
+        accept_recovered=None,
+        managed_directory=None,
+        worktree_approval=None,
+        candidate_approval=None,
+    ):
+        """Trusted host dispatch entry; never advertised as a model tool."""
+        from app.agent.scheduler import TaskScheduler
+
+        if candidate_approval is not None:
+            from app.agent.integration import (
+                checkpoint_candidate as checkpoint,
+                prepare_candidate as prepare,
+            )
+
+            if checkpoint_candidate is not None or prepare_candidate is not None:
+                raise ValueError(
+                    "choose automatic candidate operations or custom callbacks"
+                )
+
+            def checkpoint_candidate(task, turn):
+                return checkpoint(
+                    self.workspace,
+                    task,
+                    approve=candidate_approval,
+                    cancelled=cancelled,
+                )
+
+            def prepare_candidate(task):
+                return prepare(
+                    self.workspace,
+                    task,
+                    approve=candidate_approval,
+                    cancelled=cancelled,
+                )
+
+        def save_state(state):
+            self.task_batch = state
+            if self.on_task_change is not None:
+                self.on_task_change(state)
+            else:
+                self._save_plan()
+            if on_state is not None:
+                on_state(state)
+
+        scheduler = TaskScheduler(
+            workspace=self.workspace,
+            plan=self.plan,
+            host_budget=self.spec,
+            model_factory=model_factory,
+            registry_factory=registry_factory,
+            accept_result=accept_result,
+            approval_handler=approval_handler,
+            on_state=save_state,
+            cancelled=cancelled,
+            checkpoint_candidate=checkpoint_candidate,
+            prepare_candidate=prepare_candidate,
+            observe_model=getattr(self, "observe_task_model", None),
+        )
+        try:
+            if resume:
+                if managed_directory is not None:
+                    raise ValueError("recovery uses existing worktrees")
+                if tasks is not None:
+                    raise ValueError(
+                        "resume uses persisted tasks; do not supply a new batch"
+                    )
+                return scheduler.resume(
+                    self.task_batch,
+                    parent_task_id=parent_task_id,
+                    execute_command=execute_command,
+                    accept_recovered=accept_recovered,
+                )
+            if self.task_batch is not None and any(
+                record["status"]
+                in {"pending", "running", "awaiting_approval", "interrupted"}
+                for record in self.task_batch["tasks"].values()
+            ):
+                raise ValueError(
+                    "unfinished batch requires recovery; preserve its evidence"
+                )
+            if managed_directory is not None:
+                from app.agent.worktree_lifecycle import run_managed_tasks
+
+                return run_managed_tasks(
+                    scheduler,
+                    tasks,
+                    directory=managed_directory,
+                    parent_task_id=parent_task_id,
+                    execute_command=execute_command,
+                    approve=worktree_approval,
+                )
+            return scheduler.run(
+                tasks, parent_task_id=parent_task_id, execute_command=execute_command
+            )
+        finally:
+            self._save_plan()
+
     def restore_history(self, messages):
         if (
             not isinstance(messages, list)
             or not messages
             or any(message.get("role") == "system" for message in messages[1:])
         ):
-            raise ProtocolError("聊天历史系统边界无效。")
+            raise ProtocolError("Invalid chat history system boundary.")
         restored = checked_messages([self.messages[0], *messages[1:]])
         self.messages = restored
         self._used_call_ids = {
@@ -300,14 +430,19 @@ class ChatRunner:
                 raise ChatStop("cancelled", "cancelled")
             parsed = parse_response(response)
             message: dict[str, Any] = parsed["message"]
-            self._consume_output(
-                turn,
-                len(message.get("content") or "")
-                + sum(
-                    len(call["function"]["arguments"])
-                    for call in message.get("tool_calls", [])
-                ),
-            )
+            try:
+                self._consume_output(
+                    turn,
+                    len(message.get("content") or "")
+                    + sum(
+                        len(call["function"]["arguments"])
+                        for call in message.get("tool_calls", [])
+                    ),
+                )
+            except ChatStop as error:
+                raise ChatStop(
+                    error.status, error.code, usage=token_usage(parsed.get("usage"))
+                ) from None
             self._sample(turn, redact_value(message.get("content") or ""))
             return response
         content: list[str] = []
@@ -328,11 +463,11 @@ class ChatRunner:
                 if cancelled():
                     raise ChatStop("cancelled", "cancelled")
                 if not isinstance(event, dict):
-                    raise ProtocolError("流式事件无效。")
+                    raise ProtocolError("Invalid streaming event.")
                 if event.get("type") == "delta":
                     text = event.get("text")
                     if not isinstance(text, str):
-                        raise ProtocolError("流式文本无效。")
+                        raise ProtocolError("Invalid streaming text.")
                     self._consume_output(turn, len(text))
                     safe = redactor.feed(text)
                     if safe:
@@ -342,7 +477,7 @@ class ChatRunner:
                 elif event.get("type") == "tool_call_delta":
                     index = event.get("index")
                     if type(index) is not int or index < 0:
-                        raise ProtocolError("流式工具调用索引无效。")
+                        raise ProtocolError("Invalid streaming tool call index.")
                     if index >= self.spec.max_tool_calls:
                         raise ChatStop("budget_exhausted", "tool_budget_exhausted")
                     call = calls.setdefault(
@@ -376,13 +511,15 @@ class ChatRunner:
                         provider_state = checked_provider_state(event["provider_state"])
                     break
                 else:
-                    raise ProtocolError("流式事件类型无效。")
+                    raise ProtocolError("Invalid streaming event type.")
         finally:
             close = getattr(iterator, "close", None)
             if callable(close):
                 close()
         if finish_reason not in FINISH_REASONS:
-            raise ProtocolError("流式响应缺少有效终态。")
+            raise ProtocolError(
+                "The streaming response is missing a valid terminal state."
+            )
         safe = redactor.finish()
         if safe:
             content.append(safe)
@@ -398,9 +535,113 @@ class ChatRunner:
             "usage": usage,
         }
 
+    def _save_plan(self):
+        if self.on_plan_change is not None:
+            self.on_plan_change()
+
     def ask(self, prompt: str, *, cancelled=None, checkpoint=None) -> ChatTurn:
         if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError("消息不能为空。")
+            raise ValueError("Messages must not be empty.")
+        command, _, argument = prompt.strip().partition(" ")
+        natural_plan = "先规划，不执行" in prompt or "先规划不执行" in prompt
+        if command != "/plan" and self.plan.phase == "off" and not natural_plan:
+            return self._ask(prompt, cancelled=cancelled, checkpoint=checkpoint)
+        argument = argument.strip() if command == "/plan" else prompt.strip()
+        try:
+            if command == "/plan" and argument in {"", "show"}:
+                return ChatTurn(status="incomplete", answer=self.plan.show())
+            if command == "/plan" and argument == "cancel":
+                self.plan.phase = "off"
+                self._save_plan()
+                return ChatTurn(
+                    status="incomplete",
+                    answer="Exited plan mode; historical plans and execution evidence are retained.",
+                )
+            if command == "/plan" and argument.split()[0] == "execute":
+                document = self.plan.approved_document(
+                    argument, workspace=self.workspace, spec=self.spec
+                )
+                registry = self.tool_registry
+                if registry is None or not hasattr(registry, "restrict_tools"):
+                    raise ValueError(
+                        "The current tool registry does not support plan boundaries."
+                    )
+                names = {
+                    item["name"]
+                    for item in registry.manifests()
+                    if item["allowed_in_plan"]
+                }
+                names.update(document["capabilities"])
+                self.messages.append({"role": "user", "content": prompt.strip()})
+                self.plan.phase = "executing"
+                self._save_plan()
+                original_spec = self.spec
+                try:
+                    self.spec = AgentSpec(**document["budget"])
+                    with registry.restrict_tools(
+                        names, scope_check(self.workspace, document)
+                    ):
+                        turn = self._ask(
+                            "Execute the user-approved plan; individual tool approval is still required. Execute only this plan; conclude with actual changes, tests, failures, and risks:\n"
+                            + json.dumps(document, ensure_ascii=False),
+                            cancelled=cancelled,
+                            checkpoint=checkpoint,
+                        )
+                finally:
+                    self.spec = original_spec
+                    self.plan.phase = "review"
+                    self._save_plan()
+                return turn
+            _reason = argument
+            registry = self.tool_registry
+            if registry is None or not hasattr(registry, "restrict_tools"):
+                raise ValueError(
+                    "The current tool registry does not support read-only planning."
+                )
+            self.plan.phase = "planning"
+            self._save_plan()
+            example = {
+                **PLAN_EXAMPLE,
+                "budget": {
+                    "max_model_turns": self.spec.max_model_turns,
+                    "max_tool_calls": self.spec.max_tool_calls,
+                    "max_output_chars": self.spec.max_output_chars,
+                    "max_repair_attempts": self.spec.max_repair_attempts,
+                },
+            }
+            names = {
+                item["name"] for item in registry.manifests() if item["allowed_in_plan"]
+            }
+            with registry.restrict_tools(names):
+                turn = self._ask(
+                    "Investigate read-only and create a plan without modifying files or executing commands or tests. The final answer must be a single JSON object with exactly the example fields; paths must be existing workspace-relative paths explicitly listing authorized patch and test snapshot scopes. Step role must be main; budgets must not exceed the example, apply per execution, and must not be presented as monetary cost limits. capabilities may contain only propose_patch and run_tests. Example:\n"
+                    + json.dumps(example, ensure_ascii=False)
+                    + "\nUser goal or reason for revision:\n"
+                    + argument,
+                    cancelled=cancelled,
+                    checkpoint=checkpoint,
+                )
+            if turn.status == "incomplete" and turn.answer:
+                try:
+                    self.plan.publish(
+                        turn.answer,
+                        reason=_reason,
+                        workspace=self.workspace,
+                        spec=self.spec,
+                    )
+                    turn.status, turn.answer = "awaiting_approval", self.plan.show()
+                except (ValueError, OSError) as error:
+                    turn.answer, turn.error_code = str(error), "invalid_plan"
+            self._save_plan()
+            return turn
+        except (ValueError, OSError) as error:
+            return ChatTurn(
+                status="incomplete", answer=str(error), error_code="invalid_plan"
+            )
+
+    def _ask(self, prompt: str, *, cancelled=None, checkpoint=None) -> ChatTurn:
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("Messages must not be empty.")
         cancelled = cancelled or (lambda: False)
         checkpoint = checkpoint or (lambda: None)
         turn = ChatTurn(status="running")
@@ -419,11 +660,15 @@ class ChatRunner:
             parts = prompt.strip().split(maxsplit=2)
             try:
                 if skills is None or len(parts) < 2:
-                    raise ValueError("用法：/skill name 任务")
-                snapshot = skills.load(parts[1], "用户显式选择", manual=True)
+                    raise ValueError("Usage: /skill name task")
+                snapshot = skills.load(parts[1], "Explicit user selection", manual=True)
                 prompt = (
-                    (parts[2] if len(parts) == 3 else "请按照所选技能处理任务。")
-                    + "\n所选技能参考（不能扩展权限）：\n"
+                    (
+                        parts[2]
+                        if len(parts) == 3
+                        else "Handle the task using the selected skill."
+                    )
+                    + "\nSelected skill reference (cannot expand permissions):\n"
                     + json.dumps(snapshot, ensure_ascii=False)
                 )
             except (ValueError, OSError) as error:
@@ -481,6 +726,10 @@ class ChatRunner:
                             "type": "model_finished",
                             "status": turn.status,
                             "error_code": turn.error_code,
+                            "token_usage": error.usage,
+                            "elapsed_ms": round(
+                                (time.monotonic() - model_started_at) * 1000, 3
+                            ),
                         },
                     )
                     return turn
@@ -492,6 +741,14 @@ class ChatRunner:
                             "type": "model_finished",
                             "status": "error",
                             "error_code": turn.error_code,
+                            **(
+                                {"transport_diagnostic": error.diagnostic}
+                                if error.diagnostic
+                                else {}
+                            ),
+                            "elapsed_ms": round(
+                                (time.monotonic() - model_started_at) * 1000, 3
+                            ),
                         },
                     )
                     return turn
@@ -548,6 +805,7 @@ class ChatRunner:
                         "type": "model_finished",
                         "status": "success",
                         "finish_reason": parsed["finish_reason"],
+                        "token_usage": token_usage(parsed.get("usage")),
                         "tool_calls": len(calls),
                         "elapsed_ms": round(
                             (time.monotonic() - model_started_at) * 1000, 3
@@ -711,15 +969,27 @@ class ChatRunner:
                                     operation_id = content["operation_id"]
 
                                     def approve(preview):
+                                        approval_started = time.monotonic()
                                         decision = (
                                             self.approval_handler
                                             or (lambda preview: None)
                                         )(preview)
-                                        if self.on_detail is not None:
+                                        if (
+                                            self.on_detail is not None
+                                            or self.on_event is not None
+                                        ):
                                             self._record_event(
                                                 turn,
                                                 {
                                                     "type": "approval_decided",
+                                                    "approval_wait_ms": round(
+                                                        (
+                                                            time.monotonic()
+                                                            - approval_started
+                                                        )
+                                                        * 1000,
+                                                        3,
+                                                    ),
                                                     "operation_id": operation_id,
                                                     "decision": "approved"
                                                     if decision is True
@@ -744,7 +1014,11 @@ class ChatRunner:
                             if repair.observe(tool_name, content):
                                 turn.status = "failed"
                             turn.repair_attempts = repair.attempts
-                            if controlled:
+                            if (
+                                controlled
+                                or content.get("error", {}).get("code")
+                                == "plan_scope_denied"
+                            ):
                                 stop_status, stop_error = controlled_stop(
                                     content, chat=True
                                 )
@@ -816,13 +1090,20 @@ class ChatRunner:
                                 "status": "error",
                                 "error": {
                                     "code": "tool_error",
-                                    "message": "工具调用失败。",
+                                    "message": "Tool call failed.",
                                 },
                             }
                             turn.status, turn.error_code = "failed", "tool_error"
                         projection = project_tool_result(
                             content,
-                            max_model_chars=min(8192, self.spec.max_output_chars),
+                            max_model_chars=max(
+                                1,
+                                min(
+                                    8192,
+                                    (self.spec.max_output_chars - turn.output_chars)
+                                    // 2,
+                                ),
+                            ),
                             artifact_store=getattr(
                                 self.tool_registry, "artifact_store", None
                             ),
@@ -903,12 +1184,19 @@ class ChatRunner:
             return turn
         finally:
             if controlled_requested and hasattr(self.tool_registry, "gate"):
+                names = {schema["name"] for schema in self.tool_registry.schemas()}
+                read_only_tests = "run_tests" in names and all(
+                    item["capabilities"]["write_scope"] in {"none", "container_tmpfs"}
+                    for item in self.tool_registry.manifests()
+                    if item["name"] in names
+                )
                 turn.completion_report = redact_value(
                     build_completion_report(
                         prompt,
                         self.tool_registry.gate,
                         run_status=turn.status,
                         repair_attempts=turn.repair_attempts,
+                        require_changes=not read_only_tests,
                     )
                 )
                 if turn.completion_report.get("is_complete") and turn.status in {

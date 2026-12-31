@@ -34,7 +34,7 @@ class PiPaletteSearchTests(unittest.TestCase):
         self.assertEqual(len(matches), 31)
         self.assertEqual(matches[0][0], "/skill project:g-00")
         self.assertEqual(matches[1][0], "/skill global:g-00")
-        self.assertIn("[个人] [仅手动]", matches[1][1])
+        self.assertIn("[Global] [Manual only]", matches[1][1])
         self.assertNotIn("\n", matches[1][1])
         self.assertIn("First line 说明", matches[1][1])
         self.assertEqual(len(filter_skills(entries, "")), 32)
@@ -43,10 +43,10 @@ class PiPaletteSearchTests(unittest.TestCase):
         self.assertEqual(filter_skills(entries, "missing"), [])
 
     def test_fuzzy_commands_exact_priority_and_chinese_descriptions(self):
-        items = [("/requests", "请求检查"), ("/reasoning", "推理强度"), ("/files", "文件树")]
+        items = [("/requests", "请求检查"), ("/reasoning", "Reasoning effort"), ("/files", "文件树")]
         self.assertEqual(filter_commands(items, "rsn"), [items[1]])
         self.assertEqual(filter_commands(items, "ReQuEsTs")[0], items[0])
-        self.assertEqual(filter_commands(items, "推理 强度"), [items[1]])
+        self.assertEqual(filter_commands(items, "reason effort"), [items[1]])
         self.assertEqual(filter_commands(items, "不存在"), [])
         self.assertEqual(filter_commands(items, " / "), items)
 
@@ -99,9 +99,9 @@ class SkillPaletteInteractionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ui._filtered_commands()[0][0], "/skill global:g-new")
                 ui.draft.text = "/skills missing"
                 pipe.send_text("\r")
-                await wait_until(lambda: "没有匹配的技能" in ui.state.notice)
+                await wait_until(lambda: "No matching skills" in ui.state.notice)
                 self.assertTrue(ui.palette_open)
-                self.assertIn("没有匹配的技能", "".join(text for _, text in ui._palette_lines()))
+                self.assertIn("No matching skills", "".join(text for _, text in ui._palette_lines()))
                 ui.controller.submit.assert_not_called()
                 ui.draft.buffer.cursor_position = 9
                 pipe.send_bytes(b"\x1b")

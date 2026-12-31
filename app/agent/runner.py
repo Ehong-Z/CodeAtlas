@@ -10,24 +10,24 @@ from app.agent.state import RunResult
 
 def run_task(task: str, *, model, spec: AgentSpec | None = None, cancelled=None, tool_registry=None, approval_handler=None, store=None, workspace=None, policy_version="phase3-v1") -> RunResult:
     if approval_handler is not None and not callable(approval_handler):
-        raise TypeError("approval_handler必须是可信宿主回调。")
+        raise TypeError("approval_handler must be a trusted host callback.")
     if not isinstance(task, str) or not task.strip():
-        raise ValueError("任务不能为空。")
+        raise ValueError("The task must not be empty.")
     if tool_registry is not None and hasattr(tool_registry, "begin_run"):
         tool_registry.begin_run()
     spec = spec or AgentSpec()
     gate = getattr(tool_registry, "gate", None)
     gate_store = getattr(gate, "store", None)
     if gate_store is not None and store is not None and gate_store is not store:
-        raise ValueError("同一次运行只能使用一个持久化源。")
+        raise ValueError("A run may use only one persistence source.")
     store = gate_store if gate_store is not None else store
     if gate is not None and store is not None and gate_store is None:
-        raise ValueError("执行入口必须与运行共享持久化源。")
+        raise ValueError("The execution gate and run must share the persistence source.")
     run_id = getattr(tool_registry, "run_id", None)
     if run_id is None:
         run_id = str(uuid4())
     if not isinstance(run_id, str) or not run_id.strip():
-        raise ValueError("运行编号必须是非空字符串。")
+        raise ValueError("The run ID must be a nonempty string.")
     session_id = gate.approvals.session_id if gate is not None and gate_store is not None else str(uuid4()) if store is not None else None
     if gate is not None:
         workspace = gate.policy.context.workspace
@@ -35,7 +35,7 @@ def run_task(task: str, *, model, spec: AgentSpec | None = None, cancelled=None,
     elif workspace is None:
         workspace = getattr(tool_registry, "workspace_root", None)
     if store is not None and workspace is None:
-        raise ValueError("持久化运行必须指定工作区。")
+        raise ValueError("Persisted runs must specify a workspace.")
     recorder = EventRecorder(run_id, store=store, session_id=session_id)
     result = RunResult(run_id=run_id, session_id=session_id, status="running", is_complete=False, events=recorder.events)
     cancelled = cancelled or (lambda: False)
@@ -52,7 +52,7 @@ def run_task(task: str, *, model, spec: AgentSpec | None = None, cancelled=None,
             try:
                 checkpoint = gate.checkpoint(budgets=budgets) if gate is not None else build_checkpoint(workspace, policy_version, budgets=budgets)
             except (OSError, ValueError) as error:
-                raise PersistenceError("运行检查点未能持久化。") from error
+                raise PersistenceError("The run checkpoint could not be persisted.") from error
         recorder.finish(status=result.status, is_complete=result.is_complete, error_code=result.error_code, checkpoint=checkpoint)
     except PersistenceError:
         if gate is not None:

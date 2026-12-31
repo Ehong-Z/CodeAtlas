@@ -12,7 +12,7 @@ class ReadOnlyOperations:
 
     def __post_init__(self):
         if any(value is not None and not callable(value) for value in (getattr(self, field.name) for field in fields(self))):
-            raise TypeError("只读 operations 必须是可信宿主可调用对象。")
+            raise TypeError("Read-only operations must be trusted host callables.")
 
     def resolve(self, name, default):
         operation = getattr(self, name, None)

@@ -107,6 +107,92 @@ class ChatControlledTests(unittest.TestCase):
         self.assertEqual(events[-1]["status"], "conflict")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "user = 'keep'\n")
 
+    def test_resumed_tests_combine_receipts_without_replaying_patch(self):
+        code, first, approvals = self.invoke([self.patch_response(), response()], interactive=True, backend=FixtureBackend([]))
+        self.assertEqual(code, 1)
+        self.assertEqual(approvals, 1)
+        session_id = first[-1]["session_id"]
+        backend = FixtureBackend([0])
+        code, resumed, approvals = self.invoke(
+            [response("run_tests", {"paths": ["module.py", "tests"]}, "resumed-test"), response()],
+            interactive=True, backend=backend, arguments=["--resume", session_id, "--prompt", "继续验证"],
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(resumed[-1]["completion_report"]["is_complete"])
+        self.assertEqual(approvals, 1)
+        self.assertEqual(backend.calls, 1)
+        with SQLiteStore(self.state, workspace=self.workspace) as store:
+            chat = store.read_session(session_id)
+            related = [event["operation_session_id"] for event in chat["events"] if "operation_session_id" in event]
+            operations = [operation for identifier in related for operation in store.read_session(identifier)["operations"]]
+            self.assertEqual(sum(operation["action"] == "apply_patch" for operation in operations), 1)
+        code, unrelated, _ = self.invoke(
+            [response("run_tests", {"paths": ["module.py", "tests"]}, "unrelated-test"), response()],
+            interactive=True, backend=FixtureBackend([0]),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("no_successful_patch", unrelated[-1]["completion_report"]["unverified"])
+
+    def test_crash_after_committed_patch_preserves_full_workspace_checks(self):
+        from app.agent.chat import create_chat_gate
+        from app.agent.conversation import ChatConversation, ConversationError
+        with SQLiteStore(self.state, workspace=self.workspace) as store:
+            conversation = ChatConversation(store=store, workspace=self.workspace)
+            gate = create_chat_gate(self.workspace, FixtureBackend([]), actor="test", run_id="crash", store=store)
+            conversation.link_operation_session(gate.approvals.session_id)
+            arguments = json.loads(self.patch_response()["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])
+            operation = gate.propose_patch(arguments)["operation_id"]
+            gate.preview(operation, emit=lambda preview: None)
+            gate.confirm(operation)
+            self.assertEqual(gate.execute(operation)["status"], "succeeded")
+            gate.propose_tests({"paths": ["module.py", "tests"]})
+            gate.close()
+            # Simulate process loss: no final conversation.save after the receipt.
+            resumed = ChatConversation(store=store, workspace=self.workspace, session_id=conversation.session_id)
+            fresh = create_chat_gate(self.workspace, FixtureBackend([]), actor="test", run_id="resumed", store=store)
+            resumed.restore_execution_evidence(fresh)
+            self.assertEqual(len(fresh.evidence()), 1)
+            self.assertEqual(fresh.evidence()[0]["result"]["status"], "succeeded")
+            fresh.close()
+            (self.workspace / "tests" / "test_example.py").write_text("# external edit\n", encoding="utf-8")
+            with self.assertRaises(ConversationError) as raised:
+                ChatConversation(store=store, workspace=self.workspace, session_id=conversation.session_id)
+            self.assertEqual(raised.exception.code, "workspace_changed")
+
+    def test_restore_rejects_tampered_evidence_and_changed_backend(self):
+        _, first, _ = self.invoke([self.patch_response(), response("run_tests", {"paths": ["module.py", "tests"]}, "first-test"), response()], interactive=True, backend=FixtureBackend([0]))
+        session_id = first[-1]["session_id"]
+        with SQLiteStore(self.state, workspace=self.workspace) as store:
+            chat = store.read_session(session_id)
+            related = next(event["operation_session_id"] for event in chat["events"] if "operation_session_id" in event)
+            records = store.read_session(related)
+        from app.execution.gate import ExecutionGate
+        from app.policy.authorization import AuthorizationContext
+        from app.agent.completion import build_completion_report
+        context = AuthorizationContext(actor="test", run_id="restore", workspace=str(self.workspace), capabilities=frozenset({"apply_patch", "run_tests"}))
+        gate = ExecutionGate(context, UnavailableBackend())
+        gate.restore_evidence([records])
+        report = build_completion_report("验证", gate)
+        self.assertFalse(report["is_complete"])
+        self.assertIn("test_backend_changed_or_unavailable", report["unverified"])
+        gate.close()
+        for field in ("request", "result_json", "originals"):
+            with self.subTest(field=field):
+                from copy import deepcopy
+                changed = deepcopy(records)
+                item = changed["session"]["completion_evidence"][0]
+                if field == "request":
+                    item[field]["changes"][0]["content"] = "forged\n"
+                elif field == "originals":
+                    item[field]["module.py"] = "forged\n"
+                else:
+                    item[field] = '{"status":"succeeded"}'
+                gate = ExecutionGate(context, FixtureBackend([]))
+                with self.assertRaises(PersistenceError):
+                    gate.restore_evidence([changed])
+                self.assertEqual(gate.evidence(), [])
+                gate.close()
+
     def test_restarting_preview_expires_old_approval_without_replaying(self):
         code, events, input_calls = self.invoke([self.patch_response(), response()])
         self.assertEqual(code, 3)

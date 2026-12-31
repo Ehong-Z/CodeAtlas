@@ -81,7 +81,7 @@ class QueueControllerTests(unittest.TestCase):
                     raise AssertionError("save was not released")
 
         self.controller._conversation = SimpleNamespace(session_id="chat", turns=0,
-            save=Mock(side_effect=save), link_operation_session=Mock())
+            save=Mock(side_effect=save), link_operation_session=Mock(), restore_execution_evidence=Mock())
         runner = SimpleNamespace(messages=[{"role": "system", "content": "system"}], ask=ask)
         gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation"),
             policy=SimpleNamespace(context=SimpleNamespace(run_id="run")), close=close)
@@ -181,7 +181,7 @@ class QueueControllerTests(unittest.TestCase):
 
     def test_save_error_pauses_and_preserves_pending_messages(self):
         self.controller._conversation = SimpleNamespace(session_id="chat", turns=0,
-            save=Mock(side_effect=[None, PersistenceError("disk failed")]), link_operation_session=Mock())
+            save=Mock(side_effect=[None, PersistenceError("disk failed")]), link_operation_session=Mock(), restore_execution_evidence=Mock())
         runner = SimpleNamespace(messages=[{"role": "system", "content": "system"}],
             ask=Mock(return_value=ChatTurn("completed", answer="done")))
         gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation"),
@@ -203,7 +203,7 @@ class QueueControllerTests(unittest.TestCase):
         runner = SimpleNamespace(messages=[{"role": "system", "content": "system"}], ask=Mock())
         gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation"),
             policy=SimpleNamespace(context=SimpleNamespace(run_id="run")), close=Mock())
-        self.controller._conversation = SimpleNamespace(session_id="chat", turns=0, save=Mock(), link_operation_session=Mock())
+        self.controller._conversation = SimpleNamespace(session_id="chat", turns=0, save=Mock(), link_operation_session=Mock(), restore_execution_evidence=Mock())
         with patch.object(self.controller, "_runner_for_turn", return_value=runner), \
             patch.object(self.controller, "_gate", return_value=gate), \
             patch("app.tools.artifacts.ArtifactStore"), patch("app.tui.controller.ChatToolRegistry"):
@@ -400,14 +400,14 @@ class QueueInputTests(unittest.IsolatedAsyncioTestCase):
             ui.draft.text = "不要丢失草稿"
             ui._send()
             self.assertEqual(ui.draft.text, "不要丢失草稿")
-            self.assertIn("草稿已保留", ui.state.notice)
+            self.assertIn("draft preserved", ui.state.notice)
             ui.controller.active.clear()
             self.assertFalse(ui.command("/new"))
             self.assertFalse(ui.command("/resume"))
             with patch.object(ui.controller, "shutdown") as shutdown:
                 self.assertFalse(ui.command("/exit"))
                 shutdown.assert_not_called()
-                self.assertIn("20 条", ui.state.notice)
+                self.assertIn("20 unsent messages", ui.state.notice)
                 ui.command("/queue")
                 self.assertFalse(ui.command("/exit"))
                 shutdown.assert_not_called()
@@ -421,7 +421,7 @@ class QueueInputTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(ui.controller, "shutdown") as shutdown:
                 ui._interrupt(SimpleNamespace(is_repeat=False))
                 shutdown.assert_not_called()
-                self.assertIn("未发送消息", ui.state.notice)
+                self.assertIn("unsent messages", ui.state.notice)
                 ui._interrupt(SimpleNamespace(is_repeat=True))
                 shutdown.assert_called_once()
 

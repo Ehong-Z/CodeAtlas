@@ -205,8 +205,34 @@ class DockerBackendTests(unittest.TestCase):
             DockerBackend(IMAGE, executable=str(Path(sys.executable).parent / "missing-docker.exe"))
         backend = self.backend()
         with self.assertRaises(ValueError):
-            backend.validate_workspace(Path(sys.executable).parent)
+            backend.validate_workspace(Path(sys.executable).resolve(strict=True).parent)
         self.assertEqual(backend.identity()["executable"], str(Path(sys.executable).resolve()))
+
+    def test_windows_interop_preserves_config_endpoint_and_argument_boundaries(self):
+        backend = self.backend()
+        arguments = ("create", "--label", "key=two words", "-c", 'print("quoted")\nprint(2)')
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(DockerBackend, "_windows_interop", return_value=True), patch(
+                "app.execution.docker.run_bounded_process",
+                side_effect=[ProcessResult(0, b"C:\\isolated config\n"), ProcessResult(0, b"created")],
+            ) as run:
+                result = backend._call(directory, *arguments)
+        self.assertEqual(result.output, b"created")
+        command = run.call_args_list[1].args[0]
+        self.assertEqual(command, [backend.executable, "--config", "C:\\isolated config", "--host", "npipe:////./pipe/docker_engine", *arguments])
+        self.assertNotIn("DOCKER_CONTEXT", run.call_args.kwargs["environment"])
+        self.assertNotIn("DOCKER_CONFIG", run.call_args.kwargs["environment"])
+
+    def test_windows_interop_path_failure_never_launches_docker(self):
+        backend = self.backend()
+        for conversion in (ProcessResult(1, b"failed"), ProcessResult(None, b"", "timeout"), ProcessResult(0, b"relative/path"), ProcessResult(0, b"\\xff")):
+            with self.subTest(conversion=conversion), tempfile.TemporaryDirectory() as directory:
+                with patch.object(DockerBackend, "_windows_interop", return_value=True), patch(
+                    "app.execution.docker.run_bounded_process", return_value=conversion,
+                ) as run:
+                    result = backend._call(directory, "info")
+                self.assertTrue(result.reason is not None or result.returncode != 0)
+                run.assert_called_once()
 
     def test_probe_requires_linux_resource_limits_and_seccomp(self):
         original, image = self.ready_responses()

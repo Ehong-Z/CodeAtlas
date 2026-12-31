@@ -35,6 +35,8 @@ class LocalExecutionTests(unittest.TestCase):
 
     def test_real_shell_probe_and_execution_use_same_absolute_executable(self):
         backend = self.backend()
+        self.assertFalse(backend.capabilities()["isolation"])
+        self.assertTrue(backend.capabilities()["host_mounts"])
         identity = backend.identity()
         self.assertTrue(Path(identity["executable"]).is_absolute())
         command = "$PSVersionTable.PSVersion.ToString()" if os.name == "nt" else 'printf "%s" "$BASH_VERSION"' if identity["shell"] == "bash" else "printf POSIX-sh"
@@ -245,7 +247,7 @@ class UnixShellTests(unittest.TestCase):
                 self.assertTrue(launch.call_args.kwargs["managed_tree"])
             registry = object.__new__(ControlledToolRegistry)
             registry.gate = SimpleNamespace(backend=backend)
-            self.assertIn("使用 Bash 语法", registry._command_description())
+            self.assertIn("Use Bash syntax", registry._command_description())
             self.assertNotIn("PowerShell", registry._command_description())
             for invalid in (b"POSIX-sh", b"", b"injected\n5.2.1", b"5.2.1\x1b[0m"):
                 with self.subTest(invalid=invalid), patch("app.execution.local.os", wraps=os) as platform, patch("app.execution.local.run_bounded_process", return_value=ProcessResult(0, invalid)):
@@ -271,7 +273,7 @@ class UnixShellTests(unittest.TestCase):
     def test_model_description_uses_posix_syntax_for_sh(self):
         registry = object.__new__(ControlledToolRegistry)
         registry.gate = SimpleNamespace(backend=SimpleNamespace(identity=lambda: {"shell": "sh", "version": "POSIX-sh", "executable": "/bin/sh"}))
-        self.assertIn("仅使用 POSIX sh 语法", registry._command_description())
+        self.assertIn("Use only POSIX sh syntax", registry._command_description())
         self.assertNotIn("$env:", registry._command_description())
 
     def test_real_unix_bash_ignores_startup_injection_and_runs_bash_syntax(self):

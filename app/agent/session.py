@@ -93,51 +93,51 @@ class SessionRecord:
         except RuleLoadError as error:
             raise SessionError(str(error)) from error
         if not isinstance(self.task, str) or not self.task.strip():
-            raise SessionError("task 不能为空。")
+            raise SessionError("task must not be empty.")
         limits = dict(_DEFAULT_LIMITS)
         if self.budget is not None:
             for name, value in self.budget.items():
                 if name not in limits or type(value) is not int or value <= 0:
-                    raise SessionError("budget 必须包含有效正整数限制。")
+                    raise SessionError("budget must contain valid positive integer limits.")
                 limits[name] = value
         self.workspace = str(root)
         original_task = self.task
         self.task = _safe_text(self.task)[0]
         self.budget = {"limits": limits, "used": {name: 0 for name in limits}}
         if self.run_id is not None and not isinstance(self.run_id, str):
-            raise SessionError("run_id 必须是字符串。")
+            raise SessionError("run_id must be a string.")
         if self.store is not None:
             self.run_id = self.run_id or str(uuid4())
             self.store.create_session(session_id=self.session_id, run_id=self.run_id, workspace=self.workspace, policy_version=self.policy_version, task=original_task)
 
     def _persist_event(self, event_type, payload):
         if self._persistence_broken:
-            raise PersistenceError("会话持久化已失败。")
+            raise PersistenceError("Session persistence has failed.")
         if self.store is not None:
             try:
                 self.store.append_event(self.session_id, event_type, payload=payload)
             except Exception as error:
                 self._persistence_broken = True
-                raise PersistenceError("会话事件未能持久化。") from error
+                raise PersistenceError("Session events could not be persisted.") from error
 
     def finish(self, status, payload=None, *, event_type="session_updated"):
         if self._persistence_broken:
-            raise PersistenceError("会话持久化已失败。")
+            raise PersistenceError("Session persistence has failed.")
         if self.store is not None:
             try:
                 checkpoint = build_checkpoint(self.workspace, self.policy_version)
                 self.store.update_session(self.session_id, status=status, payload=payload, checkpoint=checkpoint, event_type=event_type)
             except Exception as error:
                 self._persistence_broken = True
-                raise PersistenceError("会话状态未能持久化。") from error
+                raise PersistenceError("Session state could not be persisted.") from error
         self.status = status
 
     def check_budget(self, name: str, amount: int = 1) -> bool:
         budget = cast(SessionBudget, self.budget)
         if name not in budget["limits"]:
-            raise SessionError(f"未知预算：{name}")
+            raise SessionError(f"Unknown budget: {name}")
         if type(amount) is not int or amount < 0:
-            raise SessionError("预算增量必须是非负整数。")
+            raise SessionError("Budget increments must be nonnegative integers.")
         return budget["used"][name] + amount <= budget["limits"][name]
 
     def consume_budget(self, name: str, amount: int = 1) -> bool:
@@ -150,12 +150,12 @@ class SessionRecord:
 
     def append_message(self, role: str, content: Any, **metadata: Any) -> dict:
         if not isinstance(role, str) or not role.strip():
-            raise SessionError("消息角色不能为空。")
+            raise SessionError("Message roles must not be empty.")
         summary = _text_summary(content)
         charged_chars = min(summary["chars"], 512)
         if not self.check_budget("messages") or not self.check_budget("output_chars", charged_chars):
             self.status = "budget_exhausted"
-            raise SessionBudgetError("Session 消息预算已耗尽。")
+            raise SessionBudgetError("Session message budget exhausted.")
         message = {"role": role, "summary": summary}
         if metadata:
             message["metadata"] = _safe_value(metadata)
@@ -167,10 +167,10 @@ class SessionRecord:
 
     def append_event(self, event_type: str, **payload: Any) -> dict:
         if not isinstance(event_type, str) or not event_type.strip():
-            raise SessionError("事件类型不能为空。")
+            raise SessionError("Event types must not be empty.")
         if not self.check_budget("events"):
             self.status = "budget_exhausted"
-            raise SessionBudgetError("Session 事件预算已耗尽。")
+            raise SessionBudgetError("Session event budget exhausted.")
         event = {
             "event_id": str(uuid4()),
             "sequence": len(self.events),

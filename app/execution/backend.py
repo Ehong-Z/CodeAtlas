@@ -30,6 +30,12 @@ def current_execution_context():
 
 
 class ExecutionBackend(ABC):
+    def capabilities(self):
+        identity = self.identity()
+        return {"execution": identity.get("name") != "unavailable", "isolation": bool(identity.get("isolation", False)),
+                "network": identity.get("network", "unknown"), "host_mounts": identity.get("host_mounts"),
+                "resource_limits": {}, "credentials_injected": False, "fallback_allowed": False}
+
     def inspect_resource(self, resource):
         return {"status": "unavailable", "error": {"code": "resource_recovery_unsupported"}}
 
@@ -57,7 +63,11 @@ class UnavailableBackend(ExecutionBackend):
         return {"name": "unavailable", "isolation": False}
 
     def check(self):
-        return {"status": "unavailable", "execution_enabled": False, "error": {"code": "isolation_unavailable", "message": "未配置可用的强制隔离后端。"}}
+        return {"status": "unavailable", "execution_enabled": False, "error": {"code": "isolation_unavailable", "message": "No available enforced isolation backend is configured."}}
+
+    def capabilities(self):
+        return {"execution": False, "isolation": False, "network": "none", "host_mounts": False,
+                "resource_limits": {}, "credentials_injected": False, "fallback_allowed": False}
 
     def run_tests(self, snapshot, arguments, *, cancelled=None, deadline=None):
         return self.check()

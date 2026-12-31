@@ -23,8 +23,8 @@ PROTOCOLS = (
     ("openai_responses", "OpenAI Responses"),
     ("anthropic_messages", "Anthropic Messages"), ("gemini", "Gemini"),
 )
-PROVIDER_NAMES = {"custom": "自定义 / 本地服务", "deepseek": "DeepSeek", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Gemini"}
-FIELDS = {"model_endpoint": "接口地址", "api_key": "API Key", "model_name": "模型 ID"}
+PROVIDER_NAMES = {"custom": "Custom / local service", "deepseek": "DeepSeek", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Gemini"}
+FIELDS = {"model_endpoint": "Endpoint", "api_key": "API Key", "model_name": "Model ID"}
 
 
 class ModelSettingsPanel:
@@ -41,8 +41,8 @@ class ModelSettingsPanel:
         self.document = Document("")
         self.editor = TextArea(multiline=False, height=1, wrap_lines=False, history=DummyHistory(),
             password=Condition(lambda: self.mode == "api_key"),
-            prompt=lambda: "API Key › " if self.mode == "api_key" else "❯ ",
-            input_processors=[ConditionalProcessor(AfterInput("粘贴密钥（以 * 显示）", style="class:hint"),
+            prompt=lambda: self.ui._text("API Key › " if self.mode == "api_key" else "❯ "),
+            input_processors=[ConditionalProcessor(AfterInput("Paste API key (masked with *)", style="class:hint"),
                 filter=Condition(lambda: self.mode == "api_key" and not self.editor.text))],
             read_only=Condition(lambda: not self.editable), name="model-settings-input", style="class:input")
         self.editor.window.always_hide_cursor = Condition(lambda: not self.editable)
@@ -53,9 +53,9 @@ class ModelSettingsPanel:
             Window(FormattedTextControl(self._rows), wrap_lines=False,
                 dont_extend_height=Condition(lambda: self.mode in FIELDS)),
             Window(FormattedTextControl(self._message), height=2, style="class:hint", wrap_lines=False),
-            Window(height=1, char="─", style="class:input-rule"),
+            Window(height=1, char=self.ui._text("─"), style="class:input-rule"),
             self.editor,
-            Window(height=1, char="─", style="class:input-rule"),
+            Window(height=1, char=self.ui._text("─"), style="class:input-rule"),
             Window(FormattedTextControl(self._hint), height=1, style="class:hint", wrap_lines=False),
             ConditionalContainer(Window(), filter=Condition(lambda: self.mode in FIELDS)),
         ], modal=True)
@@ -113,36 +113,36 @@ class ModelSettingsPanel:
         return protocol, validate_endpoint(self._value("model_endpoint"), protocol)
 
     def _title(self):
-        title = "切换模型" if self.mode == "models" or self.switching else "连接详情" if self.mode == "details" else "编辑模型连接"
+        title = "Switch model" if self.mode == "models" or self.switching else "Connection details" if self.mode == "details" else "Model connection"
         if self.mode in FIELDS:
             title += " / " + FIELDS[self.mode]
         return fit(title, self.ui._size()[0], pad=False)
 
     def _key_label(self):
         if self.payload.get("clear_api_key"):
-            return "待删除"
+            return "Pending removal"
         if self.payload.get("api_key"):
-            return "已填写 · 待保存"
+            return "Entered · Unsaved"
         try:
             candidate, _ = prepare_model_settings(self.ui.config, None, self.payload, validate_options=False)
             same = same_model_identity(self.ui.config, candidate)
         except ValueError:
             same = False
         if not same:
-            return "保存时读取此连接的系统凭据"
-        return "已配置" if self.ui.model_settings.api_key else "未配置"
+            return "Read system credential for this connection on save"
+        return "Configured" if self.ui.model_settings.api_key else "Not configured"
 
     def _items(self):
         if self.mode == "form":
             return [
-                ("provider", "服务商预设", "选择并填入地址与协议"),
-                ("model_endpoint", "接口地址", self._value("model_endpoint") or "未配置"),
-                ("protocol", "API 协议", self._value("model_protocol")),
+                ("provider", "Provider preset", "Choose endpoint and protocol"),
+                ("model_endpoint", "Endpoint", self._value("model_endpoint") or "Not configured"),
+                ("protocol", "API protocol", self._value("model_protocol")),
                 ("api_key", "API Key", self._key_label()),
-                ("models", "模型", self._value("model_name") or "未配置"),
-                ("reasoning", "推理强度", self._value("model_reasoning_effort") or "default"),
-                ("details", "高级详情", "配置来源与保存位置"),
-                ("save", "保存连接", "后续请求生效"), ("cancel", "取消", "放弃本次修改"),
+                ("models", "Model", self._value("model_name") or "Not configured"),
+                ("reasoning", "Reasoning effort", self._value("model_reasoning_effort") or "default"),
+                ("details", "Advanced details", "Config source and location"),
+                ("save", "Save", "Applies to future requests"), ("cancel", "Cancel", "Discard changes"),
             ]
         if self.mode == "provider":
             return [(key, title, "") for key, title in PROVIDER_NAMES.items()]
@@ -158,12 +158,12 @@ class ModelSettingsPanel:
                 cached = []
             current = self._value("model_name")
             names = list(dict.fromkeys([current, *cached]))
-            models = [(name, "当前配置" if name == self.ui.config.model_name else "待保存" if name == current else "已读取 · 未检测") for name in names if name]
+            models = [(name, "Current configuration" if name == self.ui.config.model_name else "Unsaved" if name == current else "Loaded · Unverified") for name in names if name]
             matches = filter_commands(models, self.editor.text.strip())
             return [("model:" + name, name, label) for name, label in matches] + [
-                ("refresh", "刷新模型列表", "读取接口中" if self.loading else "手动联网"),
-                ("model_name", "手动填写模型 ID", ""),
-                ("form", "编辑连接" if self.switching else "返回连接", ""),
+                ("refresh", "Refresh models", "Loading endpoint" if self.loading else "Manual network request"),
+                ("model_name", "Enter model ID", ""),
+                ("form", "Edit connection" if self.switching else "Back to connection", ""),
             ]
         return []
 
@@ -172,12 +172,12 @@ class ModelSettingsPanel:
         rows = []
         if self.mode == "details":
             service = self.ui.model_settings
-            lines = ["启动优先级：命令行 > 环境变量 > 配置文件 > 默认值", "保存后立即用于本会话；下次启动仍按上述优先级读取。",
-                "配置文件：" + str(service.path), "密钥来源：" + service.key_source,
+            lines = ["Startup priority: CLI > environment > config > defaults", "Saved settings apply now; startup keeps the priority above.",
+                "Config file: " + str(service.path), "Key source: " + service.key_source,
                 *[f"{name}: {source}" for name, source in service.sources.items() if name.startswith("model_")]]
         elif self.mode in FIELDS:
-            lines = ["接口地址  " + (self._value("model_endpoint") or "未配置"),
-                "当前密钥  " + self._key_label(), "留空保留；输入 /delete 删除。"] if self.mode == "api_key" else ["回车暂存，保存连接后生效。"]
+            lines = ["Endpoint  " + (self._value("model_endpoint") or "Not configured"),
+                "Current key  " + self._key_label(), "Leave blank to keep; /delete removes."] if self.mode == "api_key" else ["Enter stages; save connection to apply."]
         else:
             items = self._items()
             self.index %= max(1, len(items))
@@ -187,7 +187,7 @@ class ModelSettingsPanel:
                 selected = index == self.index
                 label = ("› " if selected else "  ") + title
                 if value:
-                    column = max(2, int(width * .65)) if self.mode == "models" else min(20, max(2, width // 3))
+                    column = max(2, int(width * .65)) if self.mode == "models" else min(22, max(2, width // 2))
                     label = fit(label, column) + "  " + str(value)
                 rows.append(("class:palette.selected" if selected else "", label))
             lines = []
@@ -197,20 +197,20 @@ class ModelSettingsPanel:
             for index, (style, text) in enumerate(rows):
                 if index:
                     result.append(("", "\n"))
-                result.append((style, fit(redact_text(text), width, pad=False)))
+                result.append((style, fit(self.ui._text(redact_text(text)), width, pad=False)))
         return result
 
     def _message(self):
         if self.mode == "api_key":
-            default = f"已输入 {len(self.editor.text)} 个字符 · 输入已遮罩" if self.editor.text else "直接粘贴 API Key；Ctrl+S 保存连接。"
+            default = f"Entered {len(self.editor.text)} chars · Input masked" if self.editor.text else "Paste API key; Ctrl+S saves connection."
         else:
-            default = "搜索已配置或已读取的模型；按 Enter 确认。" if self.mode == "models" else "修改暂存；Ctrl+S 或选择「保存连接」应用。"
+            default = "Search configured or loaded models; Enter confirms." if self.mode == "models" else "Changes staged; Ctrl+S or Save connection to apply."
         text = self.message or default
-        return fit(text, self.ui._size()[0], pad=False)
+        return fit(self.ui._text(text), self.ui._size()[0], pad=False)
 
     def _hint(self):
-        text = "Ctrl+S 保存 · Enter 暂存 · Esc 返回" if self.mode in FIELDS else "输入搜索 · ↑↓ 选择 · Enter 确认 · Esc 返回" if self.mode == "models" else "Ctrl+S 保存 · ↑↓ 选择 · Enter 编辑 · Esc 取消" if self.mode == "form" else "↑↓ 选择 · Enter 编辑 · Esc 返回"
-        return fit(text, self.ui._size()[0], pad=False)
+        text = "Ctrl+S save · Enter stage · Esc back" if self.mode in FIELDS else "Search · ↑↓ select · Enter confirm · Esc back" if self.mode == "models" else "Ctrl+S save · ↑↓ select · Enter edit · Esc cancel" if self.mode == "form" else "↑↓ select · Enter edit · Esc back"
+        return fit(self.ui._text(text), self.ui._size()[0], pad=False)
 
     def _stage(self, field, value):
         changes = {**self.payload, field: value}
@@ -279,16 +279,16 @@ class ModelSettingsPanel:
                     text = self.editor.text.strip()
                 self._show(action, text)
         except (OSError, ValueError):
-            self.message = "密钥格式无效；请粘贴单个 API Key，勿包含空格或换行。" if self.mode == "api_key" else "未应用修改；请检查字段、协议或配置文件。"
+            self.message = "Invalid key; paste one API key without spaces or newlines." if self.mode == "api_key" else "Changes not applied; check fields, protocol or config."
 
     def save(self):
         if self.ui.controller.active.is_set() or self.ui.state.approval or self.ui.state.closing:
-            self.message = "请等待任务和审批结束后再保存。"
+            self.message = "Wait for task and approval before saving."
             return
         try:
             message = self.ui.controller.update_model(self.payload)
         except (OSError, ValueError):
-            self.message = "保存失败；请检查字段与配置文件，外部变更后需重启。"
+            self.message = "Save failed; check fields and config; restart after external changes."
             return
         self.ui.config = self.ui.model_settings.config
         self.ui.state.views.update({"model_name": self.ui.config.model_name, "model_configured": bool(self.ui.config.model_endpoint)})
@@ -305,12 +305,12 @@ class ModelSettingsPanel:
             if not candidate.model_endpoint:
                 raise ValueError()
         except (OSError, ValueError):
-            self.message = "请先填写有效的接口地址与协议。"
+            self.message = "Enter a valid endpoint and protocol first."
             return
         self.generation += 1
         generation = self.generation
         self.loading = True
-        self.message = "正在读取模型列表；可以继续搜索或返回。"
+        self.message = "Loading models; search or go back."
 
         async def load():
             def fetch():
@@ -319,13 +319,13 @@ class ModelSettingsPanel:
             try:
                 result = await asyncio.to_thread(fetch)
             except ModelDiscoveryError as error:
-                message = "读取失败：" + str(error)
+                message = "Load failed: " + str(error)
             except (OSError, ValueError):
-                message = "读取失败；可重试或手动填写模型 ID。"
+                message = "Load failed; retry or enter a model ID."
             else:
-                message = "列表已读取；可用性未检测。" if result["models"] else "列表为空；请手动填写模型 ID。"
+                message = "List loaded; availability unverified." if result["models"] else "No models; enter a model ID."
                 if result["truncated"]:
-                    message = "列表已截断；仍可搜索或手动填写模型 ID。"
+                    message = "List truncated; search or enter a model ID."
                 if generation == self.generation:
                     self.cache[identity] = [item["id"] for item in result["models"]]
             if generation == self.generation and self.ui._settings_open:

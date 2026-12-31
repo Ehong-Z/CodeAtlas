@@ -52,7 +52,7 @@ def _event_timestamp(event):
             return datetime.fromtimestamp(created, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         except (OverflowError, OSError, ValueError):
             pass
-    return datetime.now(timezone.utc).isoformat()
+    return "Unknown"
 
 
 @dataclass
@@ -87,7 +87,10 @@ class TerminalState:
     argument: str = ""
     approval: dict | None = None
     completion_report: dict | None = None
+    task_batch: dict | None = None
     last_run: dict | None = None
+    task_id: str | None = None
+    usage_records: OrderedDict = field(default_factory=OrderedDict)
     animate: bool = True
     closing: bool = False
     follow: bool = True
@@ -117,7 +120,7 @@ class TerminalState:
             shortened = True
         if shortened:
             self.transcript_truncated = True
-            self.notice = "对话显示已截断；保留最近内容"
+            self.notice = "Conversation truncated; recent content retained"
             self.expanded.intersection_update(entry.key for entry in self.entries if entry.key)
             if self._assistant is not None and not any(entry is self._assistant for entry in self.entries):
                 self._assistant = None
@@ -125,11 +128,28 @@ class TerminalState:
     def apply(self, event):
         event = {**event, "timestamp": _event_timestamp(event)}
         kind = event.get("type", "")
+        if "usage_observation" in event:
+            from app.agent.usage import checked_observation
+            try:
+                observation = checked_observation(event["usage_observation"])
+                identifier = observation["request_id"]
+                previous = self.usage_records.get(identifier)
+                if previous is None or previous["status"] == "running":
+                    self.usage_records[identifier] = observation
+                while len(self.usage_records) > 1000:
+                    self.usage_records.popitem(last=False)
+                self.task_id = observation["task_id"]
+            except ValueError:
+                pass
         if kind == "queue_updated":
             self.pending_messages = event["messages"]
             self.queue_paused = event.get("paused", "")
             return
         if kind == "turn_started":
+            self.task_id = event.get("task_id")
+            for key in list(self.views):
+                if key.partition(":")[0] in {"usage", "changes", "tests"}:
+                    self.views.pop(key, None)
             self.busy, self.welcome, self.error = True, False, ""
             self.busy_started_at, self.notice = time.monotonic(), ""
             self.entries.append(Entry("user", safe_text(event["prompt"])))
@@ -153,8 +173,6 @@ class TerminalState:
                 if entry.role == "tool" and entry.key == event.get("call_id"):
                     entry.status = event.get("status", "unknown")
                     entry.duration_ms = event.get("duration_ms", event.get("elapsed_ms"))
-                    if entry.status not in {"ok", "success", "succeeded"}:
-                        self.expanded.add(entry.key)
                     break
         elif kind in {"tool_arguments", "tool_result", "model_request", "process_started", "process_output", "process_finished"}:
             key = event.get("call_id") or event.get("span_id") or kind
@@ -171,17 +189,17 @@ class TerminalState:
                 self.details.popitem(last=False)
         elif kind == "approval":
             self.approval = event["preview"]
-            self.notice = "等待审批：查看完整提案后输入 approve 和完整操作 ID"
+            self.notice = "Awaiting approval: inspect the full proposal, then type approve and the full operation ID"
         elif kind == "approval_closed":
             self.approval = None
-            if self.notice == "等待审批：查看完整提案后输入 approve 和完整操作 ID":
+            if self.notice == "Awaiting approval: inspect the full proposal, then type approve and the full operation ID":
                 self.notice = ""
         elif kind == "approval_response":
             rejected = event.get("decision") == "denied"
-            self.notice = "已拒绝操作" if rejected else "已提交批准，等待实际执行结果"
+            self.notice = "Operation denied" if rejected else "Approval submitted; waiting for execution result"
             reason = safe_text(event.get("reason", ""))
             if rejected:
-                self.entries.append(Entry("assistant", "已拒绝操作" + ("：" + reason if reason else "。")))
+                self.entries.append(Entry("assistant", "Operation denied" + (": " + reason if reason else ".")))
         elif kind == "run_finished":
             self.last_run = _run_summary(event)
             self.views.pop("activity", None)
@@ -206,13 +224,20 @@ class TerminalState:
             self.error = safe_text(event.get("error_code", "") or "")
             self.notice = self.status
             self.approval = None
+        elif kind == "task_batch_changed":
+            self.task_batch = event.get("batch")
         elif kind == "view_loaded":
             self.views[event["key"]] = event["data"]
             if event["key"] in {"status", "status:check"}:
                 self.backend_status = event["data"]
-            self.notice = "检查完成；显示实际采集时间" + ("；较早检查缓存已淘汰，可重新打开采集" if self.views.last_evicted else "")
+            self.notice = "Inspection complete; actual observation time shown" + ("; older cached inspections evicted; reopen to refresh" if self.views.last_evicted else "")
+            if event["key"] in {"usage", "changes", "tests"}:
+                self.notice = "Inspection complete; reopen to refresh" + ("; older cached inspections evicted" if self.views.last_evicted else "")
         elif kind == "conversation":
+            self.usage_records.clear()
+            self.task_id = None
             self.busy, self.busy_started_at = False, None
+            self.task_batch = None
             self.session_status = event.get("session_status", "unknown")
             self.backend_status = event.get("backend_status", self.backend_status)
             self.entries.clear()
@@ -221,6 +246,8 @@ class TerminalState:
             self.expanded.clear()
             self.metrics_expanded = False
             self.views = ViewCache((key, value) for key, value in self.views.items() if key in _CONFIG_VIEWS)
+            if isinstance(event.get("git_status"), dict):
+                self.views["git:status"] = event["git_status"]
             self.transcript_truncated = False
             self.completion_report = event.get("completion_report")
             self.last_run = _run_summary(event["last_run"]) if isinstance(event.get("last_run"), dict) else None

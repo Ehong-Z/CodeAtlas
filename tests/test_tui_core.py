@@ -17,7 +17,7 @@ class TuiCoreTests(unittest.TestCase):
         from app.tui.controller import TuiController
         from app.tui.state import TerminalState
         with tempfile.TemporaryDirectory() as directory:
-            controller = TuiController(Path(directory), CodeAtlasConfig(), UnavailableBackend(), model_factory=lambda: FakeModel([response("实际结果")]))
+            controller = TuiController(Path(directory), CodeAtlasConfig(), UnavailableBackend(), model_factory=lambda: FakeModel([response("实际Result")]))
             state = TerminalState()
             controller.start()
             self.assertTrue(controller.submit("查看项目"))
@@ -31,7 +31,7 @@ class TuiCoreTests(unittest.TestCase):
             controller.shutdown(wait=True)
             self.assertEqual(state.turns, 1)
             self.assertFalse(state.busy)
-            self.assertIn("实际结果", "\n".join(entry.text for entry in state.entries))
+            self.assertIn("实际Result", "\n".join(entry.text for entry in state.entries))
             self.assertEqual(state.final_payload()["status"], "incomplete")
 
     def test_unicode_layout_and_untrusted_terminal_control_sequences(self):
@@ -47,7 +47,7 @@ class TuiCoreTests(unittest.TestCase):
         state = TerminalState()
         state.apply({"type": "turn_completed", "status": "unknown", "turns": 1, "error_code": "cleanup_unconfirmed"})
         self.assertEqual(state.final_payload()["status"], "unknown")
-        self.assertIn("暂无", render_view("metrics", state, 80, 30))
+        self.assertIn("No duration samples", render_view("metrics", state, 80, 30))
 
 
 if __name__ == "__main__":

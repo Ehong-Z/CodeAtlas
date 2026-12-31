@@ -86,22 +86,22 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ui.palette_open)
                 self.assertEqual(ui.state.view, "chat")
                 self.assertEqual(len(ui._filtered_commands()), 6)
-                self.assertIn("调用时序", "".join(text for _, text in ui._palette_rows()))
+                self.assertIn("Sequence", "".join(text for _, text in ui._palette_rows()))
                 for columns in (40, 80, 120):
                     with patch.object(ui.app.output, "get_size", return_value=Size(rows=24, columns=columns)):
                         rows = ui._palette_lines()
                         self.assertTrue(all(cell_width(text) <= columns - 2 for _, text in rows))
-                        self.assertIn("时间线", "".join(text for _, text in rows))
+                        self.assertIn("Timeline", "".join(text for _, text in rows))
                 pipe.send_bytes(b"\x1b[B\r")
                 await wait_until(lambda: not ui.palette_open and ui.state.view == "explain")
                 self.assertEqual(ui.state.argument, "sequence")
                 self.assertEqual(ui.draft.text, "保留草稿")
                 self.assertEqual(ui.draft.buffer.cursor_position, 2)
-                await wait_until(lambda: "SEQUENCE DIAGRAM" in ui.body.text)
+                await wait_until(lambda: "SEQUENCE · Observed calls" in ui.body.text)
                 pipe.send_bytes(b"\x1b")
                 await wait_until(lambda: ui.state.view == "chat")
                 self.assertTrue(ui.command("/explain"))
-                pipe.send_text("架构")
+                pipe.send_text("architecture")
                 await wait_until(lambda: len(ui._filtered_commands()) == 1)
                 self.assertEqual(ui._filtered_commands()[0][0], "/explain architecture")
                 pipe.send_text("\t")
@@ -138,7 +138,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory, create_pipe_input() as pipe:
             ui = TerminalUI(Path(directory), CodeAtlasConfig(), UnavailableBackend(), input=pipe, output=DummyOutput())
             ui.state.apply({"type": "turn_started", "prompt": "/memory"})
-            ui.state.apply({"type": "turn_completed", "status": "completed", "answer": "尚无匹配的长期记忆。", "session_id": "kept-session"})
+            ui.state.apply({"type": "turn_completed", "status": "completed", "answer": "尚None匹配的长期记忆。", "session_id": "kept-session"})
             entries, events = list(ui.state.entries), list(ui.state.events)
             ui.draft.text = "中文草稿"
             ui.draft.buffer.cursor_position = 2
@@ -146,7 +146,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await wait_until(lambda: ui.app.is_running and "/memory" in ui.body.text)
                 pipe.send_bytes(b"\x1b")
-                await wait_until(lambda: ui.state.welcome and "工作区" in ui.body.text)
+                await wait_until(lambda: ui.state.welcome and "Workspace" in ui.body.text)
                 self.assertEqual(ui.state.notice, "")
                 self.assertEqual(ui.state.entries, entries)
                 self.assertEqual(list(ui.state.events), events)
@@ -171,7 +171,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory, create_pipe_input() as pipe:
             ui = TerminalUI(Path(directory), CodeAtlasConfig(), UnavailableBackend(), input=pipe, output=DummyOutput())
             ui.state.apply({"type": "turn_started", "prompt": "任务"})
-            ui.state.apply({"type": "turn_completed", "status": "completed", "answer": "结果"})
+            ui.state.apply({"type": "turn_completed", "status": "completed", "answer": "Result"})
             escape = ui.app.key_bindings.get_bindings_for_keys((Keys.Escape,))[-1].handler
             for field, value in (("busy", True), ("closing", True), ("error", "runtime_error"),
                 ("status", "unknown"), ("status", "conflict"), ("approval", {"operation": {"operation_id": "kept-operation"}})):
@@ -253,7 +253,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(text_rows[1].startswith(" " * inset + "CodeAtlas  v"))
                         self.assertNotIn("█████", displayed)
                     self.assertIn(Path(directory).name, displayed)
-                    for label in ("模型  未配置", "会话  初始化中", "执行  未检测"):
+                    for label in ("Model  Not configured", "Session  Initializing", "Execution  Unverified"):
                         self.assertIn(label, displayed)
                     self.assertFalse(any(token in displayed for token in ("WORKSPACE", " / CHAT", "试试", "Ctrl+C×2")))
                     self.assertEqual(ui.body.window.right_margins, [])
@@ -281,19 +281,19 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 ui.state.apply({"type": "turn_started", "prompt": "检查"})
             ui.controller.active.set()
             with patch("app.tui.application.time.monotonic", return_value=100.5):
-                self.assertNotIn("已用时", ui._status())
+                self.assertNotIn("Elapsed", ui._status())
             with patch("app.tui.application.time.monotonic", return_value=112.5):
-                self.assertIn("仍在运行 · 已用时 12.5s", ui._status())
-                ui.state.notice = "取消已请求"
-                self.assertNotIn("已用时", ui._status())
+                self.assertIn("Still running · Elapsed 12.5s", ui._status())
+                ui.state.notice = "Cancel已请求"
+                self.assertNotIn("Elapsed", ui._status())
                 ui.state.apply({"type": "approval", "preview": {"operation": {"operation_id": "full-operation-id", "action": "apply_patch"}}})
-                self.assertIn("等待审批", ui._status())
-                self.assertNotIn("已用时", ui._status())
+                self.assertIn("Awaiting approval", ui._status())
+                self.assertNotIn("Elapsed", ui._status())
                 ui.state.apply({"type": "approval_closed"})
-                self.assertIn("已用时", ui._status())
+                self.assertIn("Elapsed", ui._status())
                 ui.state.status = "unknown"
-                self.assertIn("结果待核对", ui._status())
-                self.assertNotIn("已用时", ui._status())
+                self.assertIn("Unknown outcome", ui._status())
+                self.assertNotIn("Elapsed", ui._status())
             ui.controller.active.clear()
 
     async def test_approval_summary_wraps_full_id_and_preserves_small_composer(self):
@@ -313,14 +313,14 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                     await wait_until(lambda: ui.draft.window.render_info is not None)
                     self.assertIn(identifier, ui._approval_label().replace("\n", ""))
                     self.assertTrue(all(cell_width(line) <= 36 for line in ui._approval_label().splitlines()))
-                    self.assertIn("1 个文件", ui._approval_label())
+                    self.assertIn("1 files", ui._approval_label())
                     self.assertIn("+1 −1", ui._approval_label())
                     self.assertEqual(ui.draft.text, "保留草稿")
                     self.assertEqual(ui.draft.window.render_info.window_height, 1)
                     screen = ui.app.renderer.last_rendered_screen
                     self.assertEqual(screen.cursor_positions[ui.draft.window].y, 21)
                     displayed = ["".join(screen.data_buffer[y][x].char for x in range(40)) for y in range(24)]
-                    approval_row = next(index for index, line in enumerate(displayed) if line.lstrip().startswith("审批 › "))
+                    approval_row = next(index for index, line in enumerate(displayed) if line.lstrip().startswith("Approve › "))
                     label_rows = len(ui._approval_label().splitlines())
                     self.assertIn(identifier, "".join(line.strip() for line in displayed[approval_row - label_rows:approval_row]))
                 finally:
@@ -345,7 +345,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 for command in ("/thinking", "/thinking high", "/view", "/recover", "/recover saved-id"):
                     with self.subTest(command=command), patch.object(ui.controller, "request_view") as request:
                         self.assertFalse(ui.command(command))
-                        self.assertIn("未知命令", ui.state.notice)
+                        self.assertIn("Unknown command", ui.state.notice)
                         ui.draft.text = "保留草稿"
                         ui._open_palette()
                         pipe.send_text(command[1:])
@@ -353,7 +353,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(ui._filtered_commands(), [])
                         ui.state.notice = ""
                         pipe.send_text("\r")
-                        await wait_until(lambda: "未知命令" in ui.state.notice)
+                        await wait_until(lambda: "Unknown command" in ui.state.notice)
                         self.assertTrue(ui.palette_open)
                         self.assertEqual(ui.draft.text, command)
                         self.assertFalse(ui.controller.active.is_set())
@@ -417,7 +417,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 pipe.send_bytes(b"\x10")
                 await wait_until(lambda: ui.palette_open)
                 pipe.send_text("zzzzzz\r")
-                await wait_until(lambda: "没有匹配命令" in ui.state.notice)
+                await wait_until(lambda: "Unknown command" in ui.state.notice)
                 self.assertTrue(ui.palette_open)
                 self.assertFalse(ui.controller.active.is_set())
             finally:
@@ -457,14 +457,14 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                             menu = next(y for y, line in enumerate(lines) if line.lstrip().startswith("› /settings"))
                             self.assertEqual(menu, editor + 2)
                             self.assertEqual(menu + ui._palette_height(), rows - 1)
-                            self.assertIn("未配置", lines[-1])
-                            self.assertNotIn("命令面板", "\n".join(lines))
+                            self.assertIn("Not configured", lines[-1])
+                            self.assertNotIn("Command面板", "\n".join(lines))
                             self.assertTrue(all(cell_width(text) <= columns for _, text in ui._palette_rows() if text != "\n"))
                             self.assertLessEqual(ui._palette_height(), 12)
-                            self.assertIn("↓ 还有", "".join(text for _, text in ui._palette_rows()))
+                            self.assertIn("↓ More", "".join(text for _, text in ui._palette_rows()))
                             self.assertTrue(ui.app.layout.has_focus(ui.draft))
                             self.assertEqual(ui.draft.buffer.cursor_position, 1)
-                ui.draft.text = "/推理 强度"
+                ui.draft.text = "/reason effort"
                 self.assertEqual(len(ui._filtered_commands()), 1)
                 ui.draft.text = "/requests"
                 self.assertEqual(ui._palette_height(), 1)
@@ -515,7 +515,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 pipe.send_bytes(b"\x10")
                 await wait_until(lambda: ui.palette_open)
                 pipe.send_text("reconcile only\r")
-                await wait_until(lambda: "格式：/reconcile" in ui.state.notice)
+                await wait_until(lambda: "Usage: /reconcile" in ui.state.notice)
                 self.assertTrue(ui.palette_open)
                 self.assertEqual(ui.draft.text, "/reconcile only")
                 pipe.send_bytes(b"\x1b")
@@ -548,12 +548,12 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cell_width(selected[0].split("说明")[0]), column)
                 ui._move_palette(12)
                 middle = "".join(text for _, text in ui._palette_rows())
-                self.assertIn("↑ 还有", middle)
-                self.assertIn("↓ 还有", middle)
+                self.assertIn("↑ More", middle)
+                self.assertIn("↓ More", middle)
                 self.assertIn("› /command12", middle)
                 ui._move_palette(100, page=True)
                 self.assertEqual(ui.palette_index, 24)
-                self.assertNotIn("↓ 还有", "".join(text for _, text in ui._palette_rows()))
+                self.assertNotIn("↓ More", "".join(text for _, text in ui._palette_rows()))
                 output.columns = 40
                 self.assertFalse(any("说明" in text for _, text in ui._palette_rows()))
                 self.assertEqual(len([1 for style, _ in ui._palette_lines() if style == "class:palette.selected"]), 1)
@@ -684,7 +684,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 pipe.send_text("草稿")
                 await wait_until(lambda: ui.draft.text == "草稿")
                 pipe.send_bytes(b"\x03")
-                await wait_until(lambda: not ui.draft.text and "再按一次 Ctrl+C" in ui.state.notice)
+                await wait_until(lambda: not ui.draft.text and "Press Ctrl+C again" in ui.state.notice)
                 self.assertFalse(ui.state.closing)
                 self.assertFalse(task.done())
                 pipe.send_text("继续输入")
@@ -868,9 +868,9 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                     await wait_until(lambda: ui.body.window.render_info.vertical_scroll < bottom)
                     self.assertFalse(ui.state.follow)
                     cursor = ui.body.buffer.cursor_position
-                    text += "\n新增内容"
+                    text += "\nAdded内容"
                     ui.app.invalidate()
-                    await wait_until(lambda: ui.body.text.endswith("新增内容"))
+                    await wait_until(lambda: ui.body.text.endswith("Added内容"))
                     self.assertEqual(ui.body.buffer.cursor_position, cursor)
                     size.return_value = Size(rows=12, columns=30)
                     ui.app._on_resize()
@@ -935,8 +935,8 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(all(cell_width(line) <= columns - 2 for line in before.splitlines()))
                     self.assertFalse(any(line.strip() in {"N", "E", "S", "W"} for line in before.splitlines()))
                     self.assertNotIn("╭", before)
-                    self.assertIn("工作区", before)
-                    self.assertIn("模型", before)
+                    self.assertIn("Workspace", before)
+                    self.assertIn("Model", before)
                     self.assertEqual(ui.draft.text, "中文草稿")
                     self.assertEqual(ui.draft.buffer.cursor_position, 2)
                     self.assertTrue(ui.app.layout.has_focus(ui.draft))
@@ -984,7 +984,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(rendered.wait(),5)
                         lines=screen_rows()
                         draft=next(i for i,line in enumerate(lines) if "中文草稿" in line)
-                        self.assertFalse(any("试试" in line or "梳理 app/models 中的工具调用流程" in line for line in lines))
+                        self.assertFalse(any("试试" in line or "梳理 app/models 中的Tool调用流程" in line for line in lines))
                         self.assertFalse(any("从一个具体任务开始。" in line or "› 中文草稿" in line for line in lines))
                         self.assertEqual(ui.draft.window.render_info.window_height,1)
                         self.assertIn("─",lines[draft-1])
@@ -992,7 +992,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(draft,rows-3)
                         self.assertTrue(lines[draft].startswith(" " * ui._inset() + "❯ 中文草稿"))
                         self.assertEqual(ui.app.renderer.last_rendered_screen.cursor_positions[ui.draft.window].x,ui._inset()+6)
-                        self.assertIn("未配置",lines[-1])
+                        self.assertIn("Not configured",lines[-1])
                         self.assertFalse(any("Enter 发送" in line or "Ctrl+C×2 退出" in line for line in lines))
                         self.assertTrue(all(cell_width(line)<=columns for line in lines))
                         self.assertNotIn("从一个具体任务开始。",ui.body.text)
@@ -1046,7 +1046,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(screen.data_buffer[editor_top][ui._inset()+1].char, " ")
                     self.assertEqual(ui.draft.window.right_margins, [])
                     bottom = "".join(screen.data_buffer[11][column].char for column in range(80))
-                    self.assertIn("未配置", bottom)
+                    self.assertIn("Not configured", bottom)
                     self.assertNotIn("Ctrl+C×2 退出", bottom)
                 self.assertGreater(ui.draft.window.vertical_scroll, 0)
                 pipe.send_bytes(b"\x04")
@@ -1060,25 +1060,25 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
     async def test_pi_footer_preserves_status_and_notice_priority(self):
         with tempfile.TemporaryDirectory() as directory, create_pipe_input() as pipe:
             ui = TerminalUI(Path(directory),
-                CodeAtlasConfig(model_endpoint="http://localhost:1234", model_name="模型" * 80),
+                CodeAtlasConfig(model_endpoint="http://localhost:1234", model_name="Model" * 80),
                 UnavailableBackend(), input=pipe, output=DummyOutput())
             ui.workspace = Path(directory) / ("长目录" * 70)
             with patch.object(ui, "_size", return_value=(80, 24)):
                 self.assertLessEqual(cell_width(ui._footer()), 80)
-                self.assertTrue(ui._footer().rstrip().endswith("未检测"))
+                self.assertTrue("Unverified" in ui._footer())
                 ui.state.model_status = "error"
-                self.assertTrue(ui._footer().rstrip().endswith("请求失败"))
+                self.assertTrue("Request failed" in ui._footer())
                 ui.state.notice = "操作通知"
                 ui.state.error = "实际错误"
                 ui.controller.active.set()
                 self.assertIn("实际错误", ui._status())
                 ui.state.closing = True
-                self.assertIn("等待", ui._status())
+                self.assertIn("waiting", ui._status())
                 ui.state.closing = False
                 ui.state.error = ""
                 self.assertIn("操作通知", ui._status())
                 ui.state.notice = ""
-                self.assertIn("运行中", ui._status())
+                self.assertIn("Running", ui._status())
                 ui.controller.active.clear()
                 self.assertEqual(ui._status(), "")
 
@@ -1214,7 +1214,7 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(ui.app.layout.has_focus(ui.approval))
                 self.assertEqual(ui.approval.text,"")
                 pipe.send_text("approve partial\r")
-                await wait_until(lambda:"审批未提交" in ui.state.notice)
+                await wait_until(lambda:"Approval not submitted" in ui.state.notice)
                 self.assertIsNotNone(ui.state.approval)
                 pipe.send_bytes(b"\x04")
                 await asyncio.wait_for(task,5)
@@ -1256,14 +1256,14 @@ class TuiInputTests(unittest.IsolatedAsyncioTestCase):
             task=asyncio.create_task(ui.app.run_async())
             try:
                 await wait_until(lambda:ui.app.is_running)
-                pipe.send_text("修改文件\r")
+                pipe.send_text("Modified文件\r")
                 await wait_until(lambda:ui.state.approval is not None)
                 self.assertEqual(ui.approval.text,"")
                 identifier=ui.state.approval["operation"]["operation_id"]
                 pipe.send_text("approve "+identifier[:8]+"\r")
                 await asyncio.sleep(.15)
                 self.assertIsNotNone(ui.state.approval)
-                self.assertIn("完整",ui.state.notice)
+                self.assertIn("full operation_id",ui.state.notice)
                 pipe.send_bytes(b"\x03")
                 await wait_until(lambda:not ui.controller.active.is_set())
                 await wait_until(lambda:ui.state.turns==1)

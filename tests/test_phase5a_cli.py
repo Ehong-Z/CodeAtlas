@@ -88,7 +88,7 @@ class Phase5aCliContractTests(unittest.TestCase):
         self.assertEqual(lines[0]["command"], "check")
         self.assertTrue(lines[0]["recovery_supported"])
         self.assertFalse(lines[0]["non_interactive"]["implicit_approval"])
-        self.assertEqual(lines[0]["supported_commands"], ["check", "chat", "memory", "sessions", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile", "cleanup_container"])
+        self.assertEqual(lines[0]["supported_commands"], ["check", "chat", "memory", "sessions", "logs", "list_files", "read_file", "search_text", "git_status", "git_diff", "rules", "backend_check", "run_tests", "patch", "inspect", "resume", "reconcile", "cleanup_container"])
         self.assertEqual(lines[-1]["cli_exit_code"], code)
 
     def test_noninteractive_patch_is_preview_only_and_jsonl(self):

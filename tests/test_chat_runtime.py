@@ -9,6 +9,7 @@ from app.execution.gate import ExecutionGate
 from app.agent.spec import AgentSpec
 from app.policy.authorization import AuthorizationContext
 from app.agent.chat import ChatRunner
+from app.agent.task_metrics import turn_metrics
 from app.models.messages import checked_messages
 from tests.fake_model import FakeModel
 from app.models.model import ModelError
@@ -30,6 +31,105 @@ def call(name="read_file", arguments='{"path":"README.md"}'):
 
 
 class ChatRuntimeTests(unittest.TestCase):
+    def test_scope_denial_stops_before_batched_writes_tests_and_next_model_call(self):
+        attempts = [("read_file", {"path": "outside.py"}), ("list_files", {}),
+                    ("search_text", {"query": "value"}), ("rules", {}), ("git_diff", {})]
+        for name, arguments in attempts:
+            with self.subTest(tool=name), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                target = workspace / "module.py"
+                original = b"value = 1\n"
+                target.write_bytes(original)
+                backend = FixtureBackend([0])
+                gate = ExecutionGate(AuthorizationContext("user", "scope-stop", str(workspace),
+                    capabilities=frozenset({"apply_patch", "run_tests"})), backend)
+                self.addCleanup(gate.close)
+                registry = ChatToolRegistry(gate)
+                patch_call = call("propose_patch", json.dumps({"changes": [{"path": "module.py",
+                    "base_sha256": hashlib.sha256(original).hexdigest(), "content": "value = 2\n"}]}))
+                patch_call["id"] = "patch_after_denial"
+                test_call = call("run_tests", json.dumps({"paths": ["module.py"], "start_directory": "."}))
+                test_call["id"] = "test_after_denial"
+                first = response(None, [call(name, json.dumps(arguments)), patch_call, test_call], "tool_calls")
+                first["usage"] = {"prompt_tokens": 17, "completion_tokens": 9}
+                model = FakeModel([first, response("must not continue")])
+                approvals = []
+                runner = ChatRunner(model=model, workspace=workspace, tool_registry=registry,
+                    approval_handler=lambda preview: approvals.append(preview) or True)
+                with registry.restrict_tools({name, "propose_patch", "run_tests"},
+                                             lambda tool, args: tool != name):
+                    result = runner.ask("Inspect and fix")
+                self.assertEqual((result.status, result.error_code), ("denied", "plan_scope_denied"))
+                self.assertEqual((result.model_calls, result.tool_calls), (1, 1))
+                self.assertEqual(len(model.requests), 1)
+                self.assertEqual(approvals, [])
+                self.assertEqual(backend.calls, 0)
+                self.assertEqual(target.read_bytes(), original)
+                self.assertEqual(gate.evidence(), [])
+                replies = [json.loads(item["content"]) for item in runner.messages if item["role"] == "tool"]
+                self.assertEqual(replies[0]["error"]["code"], "plan_scope_denied")
+                self.assertEqual([item["status"] for item in replies[1:]], ["deferred", "deferred"])
+                finished = [event for event in result.events if event["type"] == "tool_finished"]
+                self.assertEqual(len(finished), 1)
+                self.assertEqual(finished[0]["error_code"], "plan_scope_denied")
+                self.assertEqual(turn_metrics(result)["input_tokens"], 17)
+                self.assertEqual(turn_metrics(result)["output_tokens"], 9)
+                self.assertEqual(result.events[-1]["error_code"], "plan_scope_denied")
+                checked_messages(runner.messages)
+
+    def test_transport_diagnostic_reaches_model_finished_without_private_text(self):
+        class FailingModel:
+            def complete(self, messages, tools=None):
+                raise ModelError("network_error: private-secret", diagnostic={"phase": "open", "category": "dns"})
+
+        result = ChatRunner(model=FailingModel(), workspace=".").ask("hello")
+        event = next(event for event in result.events if event["type"] == "model_finished")
+        self.assertEqual(event["transport_diagnostic"], {"phase": "open", "category": "dns"})
+        self.assertEqual(result.error_code, "network_error")
+        self.assertNotIn("private-secret", str(result.events))
+
+    def test_large_tool_result_uses_remaining_budget_and_allows_final_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "README.md").write_text("x" * 4000, encoding="utf-8")
+            model = FakeModel([response("reading", [call()], "tool_calls"), response("done")])
+            runner = ChatRunner(model=model, workspace=workspace,
+                                spec=AgentSpec(max_output_chars=1000),
+                                tool_registry=ReadOnlyToolRegistry(workspace))
+            result = runner.ask("read")
+        self.assertEqual(result.answer, "done")
+        self.assertLessEqual(result.output_chars, 1000)
+        projected = json.loads(model.requests[1][-1]["content"])
+        self.assertTrue(projected["truncated"])
+        self.assertEqual(projected["status"], "ok")
+        self.assertLess(len(model.requests[1][-1]["content"]), 500)
+        checked_messages(runner.messages)
+
+    def test_nonstream_output_budget_retains_usage_without_dispatching_tools(self):
+        class NonStreamingModel(FakeModel):
+            stream = None
+
+        for usage, complete in (({"prompt_tokens": 23, "completion_tokens": 17}, True), (None, False)):
+            with self.subTest(usage=usage):
+                reply = response("rejected content", [call()], "tool_calls")
+                if usage is not None:
+                    reply["usage"] = usage
+                model = NonStreamingModel([reply])
+                runner = ChatRunner(model=model, workspace=".", spec=AgentSpec(max_output_chars=4))
+                result = runner.ask("hello")
+                self.assertEqual(result.status, "budget_exhausted")
+                self.assertEqual(result.error_code, "output_budget_exhausted")
+                self.assertEqual(result.tool_calls, 0)
+                self.assertEqual(len(model.requests), 1)
+                self.assertFalse(any(message["role"] == "assistant" for message in runner.messages))
+                finished = [event for event in result.events if event["type"] == "model_finished"]
+                self.assertEqual(len(finished), 1)
+                metrics = turn_metrics(result)
+                self.assertEqual(metrics["complete"], complete)
+                self.assertEqual(metrics["input_tokens"], 23 if complete else 0)
+                self.assertEqual(metrics["output_tokens"], 17 if complete else 0)
+                checked_messages(runner.messages)
+
     def test_stream_output_budget_stops_and_closes_the_model(self):
         closed = []
 

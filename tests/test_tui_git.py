@@ -19,12 +19,12 @@ from tests.test_tui_sessions import Output, finish
 class GitPresentationTests(unittest.TestCase):
     def test_status_explains_index_worktree_renames_conflicts_and_unknown(self):
         text = "\n".join(git_changes({"porcelain": '## main\nMM app.py\nR  "旧 文件.txt" -> "新 文件.txt"\n?? 新文件.txt\nUU conflict.txt\n D removed.txt\n T binary.bin\n X future.txt\n!invalid\n'}))
-        for expected in ("分支  main", "冲突 · 1 项", "已暂存 · 2 项", "未暂存 · 4 项", "未跟踪 · 1 项", "重命名", "未合并  conflict.txt", "删除  removed.txt", "类型变更  binary.bin", "未知状态 [X]", "其他状态", '"旧 文件.txt" -> "新 文件.txt"'):
+        for expected in ("Branch  main", "Conflicts · 1 items", "Staged · 2 items", "Unstaged · 4 items", "Untracked · 1 items", "Renamed", "Unmerged  conflict.txt", "Deleted  removed.txt", "Type changed  binary.bin", "Unknown status [X]", "Other status", '"旧 文件.txt" -> "新 文件.txt"'):
             self.assertIn(expected, text)
-        self.assertEqual(text.count("修改  app.py"), 2)
-        self.assertNotIn("无已记录变更", "\n".join(git_changes({"porcelain": "", "truncated": True})))
-        self.assertIn("无法判断", "\n".join(git_changes({"porcelain": "", "truncated": True})))
-        self.assertIn("无已记录变更", "\n".join(git_changes({"porcelain": "## main\n"})))
+        self.assertEqual(text.count("Modified  app.py"), 2)
+        self.assertNotIn("No recorded workspace changes", "\n".join(git_changes({"porcelain": "", "truncated": True})))
+        self.assertIn("clean state unknown", "\n".join(git_changes({"porcelain": "", "truncated": True})))
+        self.assertIn("No recorded workspace changes", "\n".join(git_changes({"porcelain": "## main\n"})))
 
     def test_real_merge_objects_render_graph_without_changing_repository(self):
         fixture = test_git_history.GitHistoryTests()
@@ -32,8 +32,8 @@ class GitPresentationTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.repository()
         first = fixture.commit_object("初始提交")
-        left = fixture.commit_object("主线修改", [first])
-        right = fixture.commit_object("分支修改", [first])
+        left = fixture.commit_object("主线Modified", [first])
+        right = fixture.commit_object("分支Modified", [first])
         head = fixture.commit_object("合并两条开发线", [left, right])
         marker = fixture.root / ".git"
         before = {path.relative_to(marker).as_posix(): path.read_bytes() for path in marker.rglob("*") if path.is_file()}
@@ -43,7 +43,7 @@ class GitPresentationTests(unittest.TestCase):
         for width in (116, 76, 36):
             text = git_panel(data, "history", width + 4)
             graph = git_graph(data["commits"], width=width, head=head)
-            self.assertIn("[提交树]", text)
+            self.assertIn("[History]", text)
             self.assertIn("HEAD · 合并", text)
             self.assertIn("◎", text)
             self.assertIn("│─╮", text)
@@ -61,8 +61,8 @@ class GitPresentationTests(unittest.TestCase):
         text = "\n".join(git_graph(commits, width=76))
         self.assertIn("◎", text)
         self.assertIn("┬", text)
-        self.assertIn("界限外父提交", text)
-        self.assertIn("裁剪", "\n".join(git_graph(commits, width=16)))
+        self.assertIn("Parents outside range", text)
+        self.assertIn("Lanes clipped", "\n".join(git_graph(commits, width=16)))
 
 
 class GitBrowserTests(unittest.IsolatedAsyncioTestCase):
@@ -90,7 +90,7 @@ class GitBrowserTests(unittest.IsolatedAsyncioTestCase):
                     pipe.send_text("\x1b[D")
                     await wait_until(lambda: ui.state.argument == "conflicts")
                     ui.controller._emit({"type": "view_loaded", "key": "git:conflicts", "data": {"status": "ok", "files": []}})
-                    await wait_until(lambda: "[冲突]" in ui.body.text and "未发现已记录的冲突" in ui.body.text)
+                    await wait_until(lambda: "[Conflicts]" in ui.body.text and "No recorded conflicts" in ui.body.text)
                     count = read.call_count
                     pipe.send_bytes(b"\x12")
                     await wait_until(lambda: read.call_count == count + 1)
@@ -132,16 +132,16 @@ class GitBrowserTests(unittest.IsolatedAsyncioTestCase):
                     read.assert_called_with("git", "conflicts 有 空格.txt")
                     pipe.send_text("\x1b[C")
                     await wait_until(lambda: ui.state.argument == "status")
-                    ui.controller._emit({"type": "view_loaded", "key": "git:conflicts 有 空格.txt", "data": {"status": "ok", "files": [{"path": "迟到的冲突.txt"}]}})
+                    ui.controller._emit({"type": "view_loaded", "key": "git:conflicts 有 空格.txt", "data": {"status": "ok", "files": [{"path": "迟到的Conflicts.txt"}]}})
                     await asyncio.sleep(.12)
-                    self.assertNotIn("迟到的冲突.txt", ui.body.text)
+                    self.assertNotIn("迟到的Conflicts.txt", ui.body.text)
                     for command in ("/git other", "/git diff file.txt", "/git history --all"):
                         count = read.call_count
                         self.assertFalse(ui.command(command))
                         self.assertEqual(read.call_count, count)
                     read.return_value = False
                     pipe.send_bytes(b"\x12")
-                    await wait_until(lambda: "最近快照" in ui.state.notice)
+                    await wait_until(lambda: "latest snapshot" in ui.state.notice)
                     for flag in ("_settings_open", "_sessions_open"):
                         setattr(ui, flag, True)
                         self.assertFalse(ui.command("/git"))
@@ -168,9 +168,9 @@ class GitBrowserTests(unittest.IsolatedAsyncioTestCase):
                     for section in ("status", "diff", "history", "conflicts"):
                         ui.command("/git " + section)
                         await wait_until(lambda: "not_repository" in ui.body.text)
-                        self.assertNotIn("暂无提交", ui.body.text)
-                        self.assertNotIn("无已追踪差异", ui.body.text)
-                        self.assertNotIn("未发现已记录的冲突", ui.body.text)
+                        self.assertNotIn("No commits", ui.body.text)
+                        self.assertNotIn("No tracked diff", ui.body.text)
+                        self.assertNotIn("No recorded conflicts", ui.body.text)
                     self.assertEqual(list(root.iterdir()), [])
             finally:
                 await finish(ui, task)

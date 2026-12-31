@@ -9,11 +9,11 @@ from app.tools.spec import CONTROLLED_BOUNDARIES
 
 
 class ControlledToolRegistry(ReadOnlyToolRegistry):
-    def __init__(self, gate: ExecutionGate, *, max_output_chars=12000, artifact_store=None, extra_tools=()):
+    def __init__(self, gate: ExecutionGate, *, max_output_chars=12000, artifact_store=None, extra_tools=(), enabled_tools=None):
         if not isinstance(gate, ExecutionGate):
-            raise TypeError("gate 必须是 ExecutionGate。")
+            raise TypeError("gate must be an ExecutionGate.")
         self.gate = gate
-        super().__init__(gate.policy.context.workspace, max_output_chars=max_output_chars, cancelled=gate.cancelled, deadline=gate.deadline, artifact_store=artifact_store, extra_tools=extra_tools)
+        super().__init__(gate.policy.context.workspace, max_output_chars=max_output_chars, cancelled=gate.cancelled, deadline=gate.deadline, artifact_store=artifact_store, extra_tools=extra_tools, enabled_tools=enabled_tools)
 
     def _execution_allowed(self, spec):
         if spec.name in {"propose_patch", "run_tests", "run_command"}:
@@ -47,8 +47,8 @@ class ControlledToolRegistry(ReadOnlyToolRegistry):
 
     def _command_description(self):
         identity = self.gate.backend.identity()
-        syntax = "使用 PowerShell 7 语法和 $env:NAME，禁止 Bash 语法。" if identity["shell"] == "PowerShell" else "使用 Bash 语法；不加载登录或交互配置。" if identity["shell"] == "bash" else "仅使用 POSIX sh 语法，禁止 Bash 专用语法。"
-        return f"提议本机命令，逐条本地审批后执行；不是沙盒。实际 Shell: {identity['shell']} {identity['version']}；绝对路径: {identity['executable']}。{syntax}"
+        syntax = "Use PowerShell 7 syntax and $env:NAME; Bash syntax is forbidden." if identity["shell"] == "PowerShell" else "Use Bash syntax; login and interactive configuration files are not loaded." if identity["shell"] == "bash" else "Use only POSIX sh syntax; Bash-specific syntax is forbidden."
+        return f"Propose local commands for individual local approval before execution; this is not a sandbox. Actual shell: {identity['shell']} {identity['version']}; absolute path: {identity['executable']}. {syntax}"
 
     def schemas(self):
         schemas = super().schemas()
@@ -58,14 +58,14 @@ class ControlledToolRegistry(ReadOnlyToolRegistry):
         return schemas
 
     def _base_controlled_schemas(self):
-        return [{"name": "run_tests", "description": "提议隔离测试，等待可信本地入口预览并确认；本次调用不执行测试。", "parameters": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 32}, "start_directory": {"type": "string"}, "pattern": {"type": "string"}}, "required": ["paths"], "additionalProperties": False}}, {"name": "propose_patch", "description": "提议修改已有文本文件；必须提供当前完整文件哈希，等待可信本地审批后写入。", "parameters": {"type": "object", "properties": {"changes": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "properties": {"path": {"type": "string"}, "base_sha256": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "base_sha256", "content"], "additionalProperties": False}}}, "required": ["changes"], "additionalProperties": False}}]
+        return [{"name": "run_tests", "description": 'Propose isolated unittest tests, awaiting local preview and individual approval. paths is the container snapshot scope and must include source code and directories covering the test discovery directory, not just a single test file. Example: {"paths":["app","tests"],"start_directory":"tests","pattern":"test*.py"}. For a single file, still select the tests directory and filter with pattern="test_calculator.py". Default discovery directory: tests; pattern: test*.py.', "parameters": {"type": "object", "properties": {"paths": {"type": "array", "description": "Snapshot paths; include source under test and the test discovery directory, such as app and tests.", "items": {"type": "string"}, "minItems": 1, "maxItems": 32}, "start_directory": {"type": "string", "description": "Test discovery directory, which must be within a directory selected by paths; defaults to tests."}, "pattern": {"type": "string", "description": "Test file pattern; defaults to test*.py."}}, "required": ["paths"], "additionalProperties": False}}, {"name": "propose_patch", "description": "Propose changes to existing text files; provide the complete current file hash and await trusted local approval before writing.", "parameters": {"type": "object", "properties": {"changes": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "object", "properties": {"path": {"type": "string"}, "base_sha256": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "base_sha256", "content"], "additionalProperties": False}}}, "required": ["changes"], "additionalProperties": False}}]
 
     def _tool_specs(self):
         specs = super()._tool_specs()
         for schema in self._controlled_schemas():
             name = schema["name"]
             domain, read, write, network, credentials, approval, cleanup = CONTROLLED_BOUNDARIES[name]
-            specs.append(ToolSpec(**schema, execute=lambda args, name=name: self._execute_controlled(name, args), validator=lambda args, name=name: self._validate_controlled(name, args), execution_domain=domain, approval=approval, read_scope=read, write_scope=write, network=network, credentials=credentials, cleanup=cleanup))
+            specs.append(ToolSpec(**schema, execute=lambda args, name=name: self._execute_controlled(name, args), validator=lambda args, name=name: self._validate_controlled(name, args), execution_domain=domain, approval=approval, read_scope=read, write_scope=write, network=network, credentials=credentials, cleanup=cleanup, allowed_in_subagent=name in {"propose_patch", "run_tests"}))
         return specs
 
     def _validate_controlled(self, name, args):
