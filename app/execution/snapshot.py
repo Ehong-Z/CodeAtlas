@@ -60,16 +60,16 @@ class CapturedWorkspace:
                 member.mode = 0o755
                 archive.addfile(member)
                 if output.tell() > 20 * 1024**2:
-                    raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
+                    raise SnapshotError('archive_budget_exhausted', 'The snapshot archive exceeds 20 MiB.')
             for relative, content, mode in self._files:
                 member = tarfile.TarInfo(f"workspace/{relative}")
                 member.size = len(content)
                 member.mode = mode
                 archive.addfile(member, io.BytesIO(content))
                 if output.tell() > 20 * 1024**2:
-                    raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
+                    raise SnapshotError('archive_budget_exhausted', 'The snapshot archive exceeds 20 MiB.')
         if output.tell() > 20 * 1024**2:
-            raise SnapshotError('archive_budget_exhausted', '快照归档超过 20 MiB。')
+            raise SnapshotError('archive_budget_exhausted', 'The snapshot archive exceeds 20 MiB.')
         return output.getvalue()
 
 
@@ -80,19 +80,19 @@ def _identity(metadata):
 
 def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, read_only=False):
     if not isinstance(paths, (list, tuple)) or not 1 <= len(paths) <= MAX_SELECTED_PATHS or not all(isinstance(path, str) and path for path in paths):
-        raise SnapshotError("invalid_paths", "快照需要有限的非空相对路径列表。")
+        raise SnapshotError("invalid_paths", "A snapshot requires a bounded, nonempty list of relative paths.")
     if cancelled is not None and not callable(cancelled):
-        raise SnapshotError("invalid_cancellation", "取消状态必须可调用。")
+        raise SnapshotError("invalid_cancellation", "Cancellation state must be callable.")
     if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
-        raise SnapshotError("invalid_deadline", "截止时间必须是有限单调时钟时间戳。")
+        raise SnapshotError("invalid_deadline", "The deadline must be a finite monotonic timestamp.")
     if type(read_only) is not bool:
-        raise SnapshotError("invalid_scope", "只读快照范围必须是布尔值。")
+        raise SnapshotError("invalid_scope", "Read-only snapshot scope must be a boolean.")
 
     def check_abort():
         if cancelled is not None and cancelled():
-            raise SnapshotError("cancelled", "快照已取消。")
+            raise SnapshotError("cancelled", "Snapshot cancelled.")
         if deadline is not None and time.monotonic() >= deadline:
-            raise SnapshotError("timeout", "快照超过时间预算。")
+            raise SnapshotError("timeout", "Snapshot time budget exceeded.")
 
     check_abort()
     try:
@@ -114,16 +114,16 @@ def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, re
             if relative_text in files:
                 return
             if before.st_nlink != 1:
-                raise SnapshotError("hard_link", "快照拒绝具有多个硬链接的文件。")
+                raise SnapshotError("hard_link", "Snapshots reject files with multiple hard links.")
             if len(files) >= MAX_FILES:
-                raise SnapshotError("file_limit", "快照文件数超过上限。")
+                raise SnapshotError("file_limit", "Snapshot file count limit exceeded.")
             if before.st_size > MAX_FILE_BYTES or before.st_size + total_bytes > MAX_TOTAL_BYTES:
-                raise SnapshotError("byte_limit", "快照字节数超过上限。")
+                raise SnapshotError("byte_limit", "Snapshot byte limit exceeded.")
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
             descriptor = os.open(target, flags)
             with os.fdopen(descriptor, "rb") as stream:
                 if _identity(os.fstat(stream.fileno())) != _identity(before):
-                    raise SnapshotError("workspace_changed", "读取前文件状态已变化。")
+                    raise SnapshotError("workspace_changed", "File state changed before reading.")
                 content = bytearray()
                 while True:
                     check_abort()
@@ -133,10 +133,10 @@ def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, re
                         break
                     content.extend(chunk)
                     if len(content) > MAX_FILE_BYTES or total_bytes + len(content) > MAX_TOTAL_BYTES:
-                        raise SnapshotError("byte_limit", "快照字节数超过上限。")
+                        raise SnapshotError("byte_limit", "Snapshot byte limit exceeded.")
                 after = os.fstat(stream.fileno())
                 if _identity(after) != _identity(before) or _identity(target.lstat()) != _identity(before):
-                    raise SnapshotError("workspace_changed", "读取期间文件状态已变化。")
+                    raise SnapshotError("workspace_changed", "File state changed while reading.")
             mode = 0o755 if before.st_mode & 0o111 else 0o644
             files[relative_text] = (bytes(content), mode)
             total_bytes += len(content)
@@ -147,29 +147,29 @@ def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, re
             check_abort()
             scanned_entries += 1
             if scanned_entries > MAX_SCAN_ENTRIES:
-                raise SnapshotError("scan_limit", "快照扫描条目数超过上限。")
+                raise SnapshotError("scan_limit", "Snapshot scan entry limit exceeded.")
             relative = target.relative_to(root)
             if read_only and not selected and (is_sensitive_path(relative) or any(part.casefold() in {".venv", "venv", "node_modules", "build", "dist"} or part.casefold().endswith(".egg-info") for part in relative.parts)):
                 return
             if len(relative.parts) > MAX_PATH_DEPTH:
-                raise SnapshotError("depth_limit", "快照路径深度超过上限。")
+                raise SnapshotError("depth_limit", "Snapshot path depth limit exceeded.")
             if selected and any(part.casefold() in SKIPPED_DIRECTORIES for part in relative.parts):
-                raise SnapshotError("internal_path", "内部缓存和运行记录不能作为快照输入。")
+                raise SnapshotError("internal_path", "Internal caches and run records cannot be snapshot inputs.")
             before = target.lstat()
             if _is_reparse_point(target):
-                raise SnapshotError("reparse_point", "快照拒绝符号链接和重解析点。")
+                raise SnapshotError("reparse_point", "Snapshots reject symbolic links and reparse points.")
             if not selected and stat.S_ISDIR(before.st_mode) and target.name.casefold() in SKIPPED_DIRECTORIES:
                 return
             if is_sensitive_path(relative):
-                raise SnapshotError("sensitive_path", "选取范围内包含敏感路径。")
+                raise SnapshotError("sensitive_path", "The selected scope contains sensitive paths.")
             resolved = resolve_workspace_path(root, relative)
             if resolved != target:
-                raise SnapshotError("workspace_changed", "快照路径解析结果发生变化。")
+                raise SnapshotError("workspace_changed", "Snapshot path resolution changed.")
             if stat.S_ISREG(before.st_mode):
                 capture_file(target, relative, before)
                 return
             if not stat.S_ISDIR(before.st_mode):
-                raise SnapshotError("special_file", "快照只接受普通文件和目录。")
+                raise SnapshotError("special_file", "Snapshots accept only regular files and directories.")
             relative_text = relative.as_posix()
             directories.add(relative_text)
             add_parent_directories(relative)
@@ -178,12 +178,12 @@ def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, re
                 for entry in iterator:
                     check_abort()
                     if len(children) + scanned_entries >= MAX_SCAN_ENTRIES:
-                        raise SnapshotError("scan_limit", "快照扫描条目数超过上限。")
+                        raise SnapshotError("scan_limit", "Snapshot scan entry limit exceeded.")
                     children.append(Path(entry.path))
             for child in sorted(children, key=lambda item: item.name):
                 visit(child)
             if _identity(target.lstat()) != _identity(before):
-                raise SnapshotError("workspace_changed", "读取期间目录状态已变化。")
+                raise SnapshotError("workspace_changed", "Directory state changed while reading.")
 
         for target in sorted(set(selections)):
             visit(target, selected=True)
@@ -197,14 +197,14 @@ def capture_snapshot(workspace_root, paths, *, cancelled=None, deadline=None, re
         }
         encoded = _encoded_manifest(manifest)
         if len(encoded) > MAX_MANIFEST_BYTES:
-            raise SnapshotError("manifest_limit", "快照清单超过上限。")
+            raise SnapshotError("manifest_limit", "Snapshot manifest limit exceeded.")
         manifest["snapshot_sha256"] = hashlib.sha256(encoded).hexdigest()
         if len(_encoded_manifest(manifest)) > MAX_MANIFEST_BYTES:
-            raise SnapshotError("manifest_limit", "快照清单超过上限。")
+            raise SnapshotError("manifest_limit", "Snapshot manifest limit exceeded.")
         return CapturedWorkspace(root, ordered_files, ordered_directories, manifest, selected_paths)
     except SnapshotError:
         raise
     except PathPolicyError as error:
         raise SnapshotError(error.code, str(error)) from error
     except (OSError, RuntimeError) as error:
-        raise SnapshotError("snapshot_unavailable", "工作区快照不可访问。") from error
+        raise SnapshotError("snapshot_unavailable", "The workspace snapshot is inaccessible.") from error

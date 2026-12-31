@@ -15,23 +15,23 @@ from app.tui.startup_status import startup_labels
 class StartupStatusTests(unittest.TestCase):
     def test_missing_configuration_and_no_running_session_do_not_gain_sample_values(self):
         labels = startup_labels(session_status="not_started")
-        self.assertEqual(labels, {"model": "未配置", "session": "未启动", "execution": "未检测"})
+        self.assertEqual(labels, {"model": "Not configured", "session": "Not started", "execution": "Unverified"})
         self.assertNotIn("Docker", " ".join(labels.values()))
         self.assertNotIn("示例", " ".join(labels.values()))
 
     def test_configured_model_is_not_reported_connected_without_a_response(self):
         labels = startup_labels(model_name="actual-model", model_configured=True)
-        self.assertEqual(labels["model"], "actual-model · 未检测")
-        self.assertEqual(startup_labels(model_name="actual-model", model_configured=True, model_status="success")["model"], "actual-model · 已响应")
-        self.assertEqual(startup_labels(model_name="actual-model", model_configured=True, model_status="error")["model"], "actual-model · 请求失败")
+        self.assertEqual(labels["model"], "actual-model · Unverified")
+        self.assertEqual(startup_labels(model_name="actual-model", model_configured=True, model_status="success")["model"], "actual-model · Responded")
+        self.assertEqual(startup_labels(model_name="actual-model", model_configured=True, model_status="error")["model"], "actual-model · Request failed")
 
     def test_execution_name_and_success_require_an_observed_check(self):
         identity = {"name": "docker-linux-v1"}
-        self.assertEqual(startup_labels(backend={"identity": identity, "checked": False, "status": "unchecked"})["execution"], "未检测")
-        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "ready", "execution_enabled": True})["execution"], "Docker · 可用")
-        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "ready"})["execution"], "Docker · 状态未知")
-        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "unavailable", "error": {"code": "docker_not_installed"}})["execution"], "Docker · 不可用 · 未安装")
-        self.assertEqual(startup_labels(backend={"identity": {"name": "unavailable"}, "checked": False})["execution"], "不可用 · 未配置")
+        self.assertEqual(startup_labels(backend={"identity": identity, "checked": False, "status": "unchecked"})["execution"], "Unverified")
+        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "ready", "execution_enabled": True})["execution"], "Docker · Available")
+        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "ready"})["execution"], "Docker · Unknown")
+        self.assertEqual(startup_labels(backend={"identity": identity, "checked": True, "status": "unavailable", "error": {"code": "docker_not_installed"}})["execution"], "Docker · Unavailable · Not installed")
+        self.assertEqual(startup_labels(backend={"identity": {"name": "unavailable"}, "checked": False})["execution"], "Unavailable · Not configured")
 
     def test_events_update_actual_observations_and_new_session_keeps_backend_result(self):
         state = TerminalState()
@@ -61,9 +61,9 @@ class StartupStatusTests(unittest.TestCase):
             ui.state.apply({"type": "conversation", "session_status": "memory", "messages": [],
                 "backend_status": {"identity": {"name": "unavailable"}, "checked": False}})
             text = ui._welcome(120, 40)
-            self.assertIn("模型  未配置", text)
-            self.assertIn("会话  内存模式", text)
-            self.assertIn("执行  不可用 · 未配置", text)
+            self.assertIn("Model  Not configured", text)
+            self.assertIn("Session  Memory only", text)
+            self.assertIn("Execution  Unavailable · Not configured", text)
             self.assertNotIn("示例", text)
             self.assertNotIn("Docker", text)
 
@@ -121,7 +121,7 @@ class StartupStatusTests(unittest.TestCase):
             for event in controller.drain():
                 state.apply(event)
             self.assertEqual(state.session_status, "error")
-            self.assertEqual(startup_labels(session_status=state.session_status)["session"], "初始化失败")
+            self.assertEqual(startup_labels(session_status=state.session_status)["session"], "Initialization failed")
 
 
 if __name__ == "__main__":

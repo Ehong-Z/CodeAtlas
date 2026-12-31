@@ -41,7 +41,7 @@ class ProviderStateTests(unittest.TestCase):
                       {"protocol": "openai_responses", "data": (1, 2)},
                       {"protocol": "openai_responses", "data": cycle},
                       {"protocol": "openai_responses", "data": deep},
-                      {"protocol": "openai_responses", "data": "中" * 90000}):
+                      {"protocol": "openai_responses", "data": "Medium" * 90000}):
             with self.subTest(kind=type(value).__name__), self.assertRaises(protocol.ProtocolError):
                 validate(value)
 

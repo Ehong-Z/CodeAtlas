@@ -40,7 +40,7 @@ def _scope_chain(root: Path, target: Path) -> Iterable[Path]:
         try:
             cursor.relative_to(root)
         except ValueError as error:
-            raise RuleLoadError("规则作用域越出授权 workspace_root。") from error
+            raise RuleLoadError("Rule scope exceeds the authorized workspace_root.") from error
         cursor = cursor.parent
 
 
@@ -85,9 +85,9 @@ def load_project_rules(
     max_chars: int = DEFAULT_RULE_MAX_CHARS,
 ) -> dict:
     if type(max_bytes) is not int or max_bytes <= 0:
-        raise ValueError("max_bytes 必须是正整数。")
+        raise ValueError("max_bytes must be a positive integer.")
     if type(max_chars) is not int or max_chars <= 0:
-        raise ValueError("max_chars 必须是正整数。")
+        raise ValueError("max_chars must be a positive integer.")
     root, resolved_target = resolve_authorized_path(workspace_root, target)
     rules = []
     errors = []

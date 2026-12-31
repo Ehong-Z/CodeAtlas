@@ -95,21 +95,21 @@ def search_text(
 ):
     try:
         if not isinstance(query, str) or not query:
-            raise ValueError("query 不能为空。")
+            raise ValueError("query must not be empty.")
         if len(query) > MAX_QUERY_CHARS:
-            raise ValueError(f"query 长度不能超过 {MAX_QUERY_CHARS}。")
+            raise ValueError(f"query length must not exceed {MAX_QUERY_CHARS}.")
         if type(max_results) is not int or not 1 <= max_results <= MAX_MAX_RESULTS:
-            raise ValueError(f"max_results 必须是 1 到 {MAX_MAX_RESULTS}。")
+            raise ValueError(f"max_results must be from 1 to {MAX_MAX_RESULTS}.")
         if type(max_files) is not int or not 1 <= max_files <= MAX_MAX_FILES:
-            raise ValueError(f"max_files 必须是 1 到 {MAX_MAX_FILES}。")
+            raise ValueError(f"max_files must be from 1 to {MAX_MAX_FILES}.")
         if type(max_output_chars) is not int or not 1 <= max_output_chars <= MAX_MAX_OUTPUT_CHARS:
-            raise ValueError(f"max_output_chars 必须是 1 到 {MAX_MAX_OUTPUT_CHARS}。")
+            raise ValueError(f"max_output_chars must be from 1 to {MAX_MAX_OUTPUT_CHARS}.")
         _validate_deadline(deadline)
         root = resolve_workspace_root(workspace_root)
         target = resolve_workspace_path(root, path)
         display_path = display_workspace_path(root, target)
         if any(part.lower() in SKIPPED_DIRECTORY_NAMES for part in target.relative_to(root).parts):
-            raise PathPolicyError("internal_path", "内部运行记录和缓存目录默认拒绝搜索。")
+            raise PathPolicyError("internal_path", "Searching internal run records and cache directories is denied by default.")
         if deadline is None:
             deadline = time.monotonic() + DEFAULT_TIME_BUDGET_SECONDS
         abort = _abort_status(cancelled, deadline)

@@ -18,12 +18,12 @@ class ModelDiscoveryError(ValueError):
     def __init__(self, code="invalid_model_list"):
         self.code = code
         messages = {
-            "authentication_error": "模型列表认证失败，请检查 API Key；也可手动填写模型。",
-            "rate_limited": "服务商限制了请求频率，请稍后重试或手动填写模型。",
-            "timeout": "读取模型超时，可稍后重试或手动填写模型。",
-            "network_error": "无法连接模型接口，请检查地址或手动填写模型。",
+            "authentication_error": "Model list authentication failed; check the API key or enter a model manually.",
+            "rate_limited": "Provider rate limit reached; retry later or enter a model manually.",
+            "timeout": "Model discovery timed out; retry later or enter a model manually.",
+            "network_error": "Cannot connect to the model endpoint; check the URL or enter a model manually.",
         }
-        super().__init__(messages.get(code, "服务商未返回可用的模型列表，请手动填写模型。"))
+        super().__init__(messages.get(code, "The provider returned no usable model list; enter a model manually."))
 
 
 def _label(value: object, maximum: int) -> TypeGuard[str]:

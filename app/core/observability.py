@@ -20,7 +20,7 @@ class EventRecorder:
 
     def _event(self, event_type, payload):
         if not isinstance(event_type, str) or not event_type.strip():
-            raise ValueError("事件类型不能为空。")
+            raise ValueError("Event types must not be empty.")
         event = {
             "event_id": str(uuid4()),
             "sequence": len(self.events),

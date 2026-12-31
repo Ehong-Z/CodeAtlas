@@ -31,7 +31,7 @@ class SharedArchitectureTests(unittest.TestCase):
         self.assertEqual(context.run_id, "test-run")
         self.assertEqual(context.capabilities, frozenset({"apply_patch", "run_tests"}))
         self.assertIs(actual_backend, backend)
-        self.assertEqual(factory.call_args.kwargs, {"store": store, "cancelled": cancelled})
+        self.assertEqual(factory.call_args.kwargs, {"store": store, "cancelled": cancelled, "retain_completion_evidence": True})
 
     def test_event_contract_is_shared_without_changing_cli_exports(self):
         shared = importlib.import_module("app.core.contract")

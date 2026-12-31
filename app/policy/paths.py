@@ -27,7 +27,7 @@ def _is_reparse_point(path):
             return True
         attributes = getattr(path.lstat(), "st_file_attributes", 0)
     except OSError as error:
-        raise PathPolicyError("path_unavailable", "路径不可访问。") from error
+        raise PathPolicyError("path_unavailable", "Path inaccessible.") from error
     return bool(attributes & REPARSE_POINT)
 
 
@@ -35,15 +35,15 @@ def _raw_text(value):
     try:
         raw = os.fspath(value)
     except TypeError as error:
-        raise PathPolicyError("invalid_path", "路径必须是字符串或 PathLike。") from error
+        raise PathPolicyError("invalid_path", "Paths must be strings or PathLike objects.") from error
     if not isinstance(raw, str) or "\x00" in raw:
-        raise PathPolicyError("invalid_path", "路径无效。")
+        raise PathPolicyError("invalid_path", "Invalid path.")
     return raw
 
 
 def _reject_device_or_unc(raw):
     if raw.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./", "\\\\", "//")):
-        raise PathPolicyError("invalid_path", "设备路径和 UNC 路径默认拒绝。")
+        raise PathPolicyError("invalid_path", "Device and UNC paths are denied by default.")
 
 
 def _reject_bad_component_names(raw):
@@ -51,17 +51,17 @@ def _reject_bad_component_names(raw):
         if component in ("", "."):
             continue
         if component.endswith((".", " ")):
-            raise PathPolicyError("invalid_path", "路径组件不能以点或空格结尾。")
+            raise PathPolicyError("invalid_path", "Path components must not end in a dot or space.")
         stem = component.split(".", 1)[0].casefold()
         if stem in _WINDOWS_DEVICE_NAMES:
-            raise PathPolicyError("invalid_path", "Windows 设备名默认拒绝。")
+            raise PathPolicyError("invalid_path", "Windows device names are denied by default.")
 
 
 def _is_reparse_or_missing(path):
     try:
         exists = path.exists() or path.is_symlink()
     except OSError as error:
-        raise PathPolicyError("path_unavailable", "路径不可访问。") from error
+        raise PathPolicyError("path_unavailable", "Path inaccessible.") from error
     if not exists:
         return False
     return _is_reparse_point(path)
@@ -73,11 +73,11 @@ def _check_existing_components(path):
         return
     current = Path(parts[0])
     if _is_reparse_or_missing(current):
-        raise PathPolicyError("reparse_point", "工作区路径不能包含符号链接或重解析点。")
+        raise PathPolicyError("reparse_point", "Workspace paths must not contain symbolic links or reparse points.")
     for part in parts[1:]:
         current /= part
         if _is_reparse_or_missing(current):
-            raise PathPolicyError("reparse_point", "工作区路径不能包含符号链接或重解析点。")
+            raise PathPolicyError("reparse_point", "Workspace paths must not contain symbolic links or reparse points.")
 
 
 def is_sensitive_path(path):
@@ -105,9 +105,9 @@ def resolve_workspace_root(value):
     _reject_bad_component_names(raw)
     _, tail = ntpath.splitdrive(raw)
     if ":" in tail:
-        raise PathPolicyError("invalid_path", "工作区路径不能包含 ADS 冒号。")
+        raise PathPolicyError("invalid_path", "Workspace paths must not contain ADS colons.")
     if raw.startswith(("/", "\\")) and not Path(raw).is_absolute():
-        raise PathPolicyError("invalid_path", "跨平台根路径默认拒绝。")
+        raise PathPolicyError("invalid_path", "Cross-platform root paths are denied by default.")
     try:
         path = Path(raw).expanduser()
         if not path.is_absolute():
@@ -117,9 +117,9 @@ def resolve_workspace_root(value):
     except PathPolicyError:
         raise
     except (OSError, RuntimeError) as error:
-        raise PathPolicyError("invalid_workspace", "workspace_root 必须是已存在的目录。") from error
+        raise PathPolicyError("invalid_workspace", "workspace_root must be an existing directory.") from error
     if not resolved.is_dir():
-        raise PathPolicyError("invalid_workspace", "workspace_root 必须是已存在的目录。")
+        raise PathPolicyError("invalid_workspace", "workspace_root must be an existing directory.")
     return resolved
 
 
@@ -128,36 +128,36 @@ def _relative_path(value):
     _reject_device_or_unc(raw)
     _reject_bad_component_names(raw)
     if ":" in raw:
-        raise PathPolicyError("invalid_path", "目标路径不能包含驱动器或 ADS 冒号。")
+        raise PathPolicyError("invalid_path", "Target paths must not contain drive or ADS colons.")
     if ntpath.isabs(raw) or raw.startswith("/"):
-        raise PathPolicyError("path_outside_workspace", "目标路径必须位于工作区内。")
+        raise PathPolicyError("path_outside_workspace", "Target paths must be within the workspace.")
     path = Path(raw)
     if path.is_absolute() or path.drive or path.anchor or any(part == ".." for part in path.parts):
-        raise PathPolicyError("path_outside_workspace", "目标路径必须位于工作区内。")
+        raise PathPolicyError("path_outside_workspace", "Target paths must be within the workspace.")
     return path
 
 
 def resolve_workspace_path(workspace_root, value, *, expect=None):
     if expect not in (None, "file", "directory"):
-        raise PathPolicyError("invalid_expect", "expect 必须是 file、directory 或 None。")
+        raise PathPolicyError("invalid_expect", "expect must be file, directory, or None.")
     root = resolve_workspace_root(workspace_root)
     relative = _relative_path(value)
     if is_sensitive_path(relative):
-        raise PathPolicyError("sensitive_path", "敏感路径默认拒绝访问。")
+        raise PathPolicyError("sensitive_path", "Access to sensitive paths is denied by default.")
     target = root / relative
     _check_existing_components(target)
     try:
         resolved = target.resolve(strict=True)
     except (OSError, RuntimeError) as error:
-        raise PathPolicyError("path_not_found", "目标路径不存在或不可访问。") from error
+        raise PathPolicyError("path_not_found", "The target path does not exist or is inaccessible.") from error
     try:
         resolved.relative_to(root)
     except ValueError as error:
-        raise PathPolicyError("path_outside_workspace", "目标路径必须位于工作区内。") from error
+        raise PathPolicyError("path_outside_workspace", "Target paths must be within the workspace.") from error
     if expect == "file" and not resolved.is_file():
-        raise PathPolicyError("not_file", "目标路径不是文件。")
+        raise PathPolicyError("not_file", "The target path is not a file.")
     if expect == "directory" and not resolved.is_dir():
-        raise PathPolicyError("not_directory", "目标路径不是目录。")
+        raise PathPolicyError("not_directory", "The target path is not a directory.")
     return resolved
 
 
@@ -174,7 +174,7 @@ def display_workspace_path(workspace_root, path):
     except PathPolicyError:
         raise
     except (OSError, RuntimeError) as error:
-        raise PathPolicyError("path_not_found", "目标路径不存在或不可访问。") from error
+        raise PathPolicyError("path_not_found", "The target path does not exist or is inaccessible.") from error
     except ValueError as error:
-        raise PathPolicyError("path_outside_workspace", "目标路径必须位于工作区内。") from error
+        raise PathPolicyError("path_outside_workspace", "Target paths must be within the workspace.") from error
     return "." if str(relative) == "." else relative.as_posix()

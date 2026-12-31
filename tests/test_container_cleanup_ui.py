@@ -144,7 +144,7 @@ class ContainerCleanupTuiTests(unittest.TestCase):
         self.assertIn(RESOURCE["container_id"], text)
         self.assertIn(RESOURCE["image"], text)
         self.assertIn(f"/cleanup-container {SESSION} {OPERATION} {TOKEN}", text)
-        self.assertIn("原操作结果仍未知", text)
+        self.assertIn("Original outcome remains unknown", text)
 
     def test_partial_abandonment_prompts_metadata_reconciliation(self):
         state = TerminalState(argument=f"{SESSION} {OPERATION}")
@@ -157,8 +157,8 @@ class ContainerCleanupTuiTests(unittest.TestCase):
         state = TerminalState(entries=[Entry("tool", "run_tests", key="run", status="failed")])
         state.details["run"] = {"tool_result": {"result": {"exit_code": 137, "diagnosis": {"category": "test_failed", "oom_killed": False}, "metrics": {"duration_ms": 42, "containers_created": 1}}}}
         text = render_view("tools", state, 160)
-        self.assertIn("沙箱诊断  test_failed", text)
-        self.assertIn("总耗时 42ms", text)
+        self.assertIn("Sandbox diagnosis  test_failed", text)
+        self.assertIn("Total duration 42ms", text)
         self.assertNotIn("Docker 已确认 OOMKilled", text)
 
 

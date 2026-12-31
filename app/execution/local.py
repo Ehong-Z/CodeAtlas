@@ -21,7 +21,7 @@ from app.policy.paths import resolve_workspace_path
 class LocalBackend(ExecutionBackend):
     def __init__(self, executable=None):
         if executable is not None and not Path(executable).is_absolute():
-            raise ValueError("Shell 启动器必须是可信绝对路径。")
+            raise ValueError("The shell launcher must be a trusted absolute path.")
         if executable is None:
             installed = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "PowerShell/7/pwsh.exe"
             if os.name == "nt":
@@ -31,16 +31,16 @@ class LocalBackend(ExecutionBackend):
         self.shell = "PowerShell" if os.name == "nt" else "bash" if executable and Path(executable).name == "bash" else "sh"
         self.executable = str(Path(executable).resolve(strict=True)) if executable and Path(executable).is_file() else None
         if os.name == "nt" and self.executable and Path(self.executable).suffix.casefold() != ".exe":
-            raise ValueError("Windows Shell 启动器必须是可信 EXE。")
+            raise ValueError("The Windows shell launcher must be a trusted EXE.")
         if os.name != "nt" and self.executable and Path(executable).name not in {"bash", "sh", "dash"}:
-            raise ValueError("Unix Shell 仅支持 Bash 或 POSIX sh。")
+            raise ValueError("Unix shells support only Bash or POSIX sh.")
         self.version = None
         self._fingerprint = None
         self._lock = threading.RLock()
 
     def validate_workspace(self, workspace):
         if self.executable and Path(self.executable).is_relative_to(Path(workspace).resolve(strict=True)):
-            raise ValueError("Shell 启动器不能位于工作区。")
+            raise ValueError("The shell launcher must be outside the workspace.")
 
     def _stamp(self):
         return hashlib.sha256(Path(self.executable).read_bytes()).hexdigest() if self.executable else None
@@ -58,6 +58,12 @@ class LocalBackend(ExecutionBackend):
     def identity(self):
         with self._lock:
             return {"name": "local", "isolation": False, "shell": self.shell, "executable": self.executable, "version": self.version, "executable_sha256": self._fingerprint, "approval": "each_command"}
+
+    def capabilities(self):
+        return {"execution": self.executable is not None, "isolation": False, "network": "inherited",
+                "host_mounts": True, "resource_limits": {"timeout_seconds": 120, "output_bytes": 12000},
+                "credentials_injected": False, "fallback_allowed": False,
+                "notice": "Local execution uses current user permissions and can access files outside the workspace; it is not a sandbox."}
 
     def check(self):
         with self._lock:
@@ -80,7 +86,7 @@ class LocalBackend(ExecutionBackend):
             return {"status": "ready", "execution_enabled": True, "cleanup_confirmed": True, "backend": self.identity()}
 
     def _unavailable(self, code):
-        message = "本机执行不可用；Windows 需要 PowerShell 7，不回退到 5.1。" if os.name == "nt" else "本机执行不可用；请检查 Bash 或 /bin/sh 的安装与执行权限。"
+        message = "Local execution unavailable; Windows requires PowerShell 7 and will not fall back to 5.1." if os.name == "nt" else "Local execution unavailable; check the installation and execute permissions of Bash or /bin/sh."
         return {"status": "unavailable", "execution_enabled": False, "cleanup_confirmed": True, "backend": self.identity(), "error": {"code": code, "message": message}}
 
     def run_tests(self, snapshot, arguments, *, cancelled=None, deadline=None):

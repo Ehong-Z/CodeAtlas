@@ -17,6 +17,14 @@ CHECKS = ("non_root", "root_readonly", "workspace_tmpfs", "temporary_tmpfs", "wr
 
 
 class BackendProbeTests(unittest.TestCase):
+    def test_docker_capabilities_declare_enforced_limits(self):
+        backend = DockerBackend(IMAGE, executable=sys.executable)
+        capabilities = backend.capabilities()
+        self.assertTrue(capabilities["isolation"])
+        self.assertEqual(capabilities["network"], "none")
+        self.assertEqual(capabilities["resource_limits"]["memory_mb"], 256)
+        self.assertFalse(capabilities["host_mounts"])
+
     def invoke(self, *, probe=None, cleanup=None, client=None, execution=None, info_changes=None, absent=False):
         backend = DockerBackend(IMAGE, executable=sys.executable)
         info = {"OSType": "linux", "ServerVersion": "29.0.0", "Warnings": [], "MemoryLimit": True, "SwapLimit": True, "PidsLimit": True, "CpuCfsQuota": True, "SecurityOptions": ["name=seccomp,profile=builtin"]}

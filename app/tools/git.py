@@ -20,11 +20,11 @@ def discover_repository(workspace_root):
         root = resolve_workspace_root(workspace_root)
         marker = root / ".git"
         if not marker.exists():
-            return {"status": "unavailable", "root": str(root), "repository": False, "error": {"code": "not_repository", "message": "工作区不是 Git 仓库。"}}
+            return {"status": "unavailable", "root": str(root), "repository": False, "error": {"code": "not_repository", "message": "The workspace is not a Git repository."}}
         if _is_reparse_point(marker):
-            return {"status": "denied", "root": str(root), "repository": False, "error": {"code": "reparse_point", "message": "Git 元数据路径默认拒绝访问。"}}
+            return {"status": "denied", "root": str(root), "repository": False, "error": {"code": "reparse_point", "message": "Access to Git metadata paths is denied by default."}}
         if not marker.is_dir():
-            return {"status": "unavailable", "root": str(root), "repository": False, "error": {"code": "unsupported_repository_layout", "message": "阶段1只支持工作区根目录下的 Git 元数据目录。"}}
+            return {"status": "unavailable", "root": str(root), "repository": False, "error": {"code": "unsupported_repository_layout", "message": "Phase 1 supports only Git metadata directories at the workspace root."}}
         return {"status": "ok", "root": str(root), "repository_root": str(root), "repository": True}
     except PathPolicyError as error:
         return {"status": "denied", "error": {"code": error.code, "message": str(error)}}
@@ -144,7 +144,7 @@ def _prepare_status_metadata(root, directory):
     if original_head.startswith("ref: refs/"):
         reference = original_head[5:]
         if "\\" in reference:
-            raise ValueError("Git 引用路径无效。")
+            raise ValueError("Invalid Git reference path.")
         relative = _relative_path(reference)
         resolved_head = _read_metadata(safe, "HEAD", 4096).decode("ascii").strip()
         if not resolved_head.startswith("ref: "):
@@ -160,48 +160,48 @@ def git_status(workspace_root, *, timeout_seconds=5, cancelled=None, deadline=No
     if discovered["status"] != "ok":
         return discovered
     if cancelled is not None and cancelled():
-        return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "操作已取消。"}}
+        return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "Operation cancelled."}}
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "invalid_timeout", "message": "Git 状态超时时间无效。"}}
+        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "invalid_timeout", "message": "Invalid Git status timeout."}}
     if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
-        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "invalid_timeout", "message": "Git 状态截止时间无效。"}}
+        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "invalid_timeout", "message": "Invalid Git status deadline."}}
     operation_deadline = time.monotonic() + timeout_seconds
     if deadline is not None:
         operation_deadline = min(operation_deadline, deadline)
     if time.monotonic() >= operation_deadline:
-        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "timeout", "message": "Git 状态检查超时。"}}
+        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "timeout", "message": "Git status check timed out."}}
     from app.tools.git_diff import _executable
 
     executable = _executable()
     if executable is None:
-        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_unavailable", "message": "Git 可执行文件不可用。"}}
+        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_unavailable", "message": "Git executable unavailable."}}
     root = Path(discovered["root"])
     if Path(executable).resolve().is_relative_to(root):
-        return {"status": "denied", "root": discovered["root"], "repository": True, "error": {"code": "untrusted_git_executable", "message": "Git 可执行文件不能位于工作区。"}}
+        return {"status": "denied", "root": discovered["root"], "repository": True, "error": {"code": "untrusted_git_executable", "message": "The Git executable must be outside the workspace."}}
     try:
         with tempfile.TemporaryDirectory(prefix="codeatlas-git-status-") as directory:
             safe, objects = _prepare_status_metadata(root, directory)
             if cancelled is not None and cancelled():
-                return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "操作已取消。"}}
+                return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "Operation cancelled."}}
             if time.monotonic() >= operation_deadline:
-                return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "timeout", "message": "Git 状态检查超时。"}}
+                return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "timeout", "message": "Git status check timed out."}}
             command = [executable, "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=" + os.devnull, "-c", "core.hooksPath=" + directory, "-c", "core.untrackedCache=false", "-c", "submodule.recurse=false", f"--git-dir={safe}", f"--work-tree={root}", "-C", str(root), "status", "--short", "--branch", "--porcelain=v1", "-z", "--ignore-submodules=all"]
             environment = {name: os.environ[name] for name in ("SystemRoot", "SystemDrive", "TEMP", "TMP") if name in os.environ}
             environment.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1", "GIT_OBJECT_DIRECTORY": str(objects), "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
             process = subprocess.Popen(command, cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, shell=False, env=environment)
             captured, truncated, failure = _capture_status(process, cancelled=cancelled, deadline=operation_deadline)
     except FileNotFoundError:
-        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_unavailable", "message": "Git 可执行文件不可用。"}}
+        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_unavailable", "message": "Git executable unavailable."}}
     except OSError:
-        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "git_failed", "message": "Git 状态检查失败。"}}
+        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "git_failed", "message": "Git status check failed."}}
     except (ValueError, configparser.Error, UnicodeError, PathPolicyError):
-        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_metadata_unavailable", "message": "Git 元数据无法安全读取。"}}
+        return {"status": "unavailable", "root": discovered["root"], "repository": True, "error": {"code": "git_metadata_unavailable", "message": "Git metadata cannot be read safely."}}
     if failure is not None:
-        messages = {"cancelled": "操作已取消。", "timeout": "Git 状态检查超时。", "git_failed": "Git 状态检查失败。"}
+        messages = {"cancelled": "Operation cancelled.", "timeout": "Git status check timed out.", "git_failed": "Git status check failed."}
         return {"status": "cancelled" if failure == "cancelled" else "error", "root": discovered["root"], "repository": True, "error": {"code": failure, "message": messages[failure]}}
     if cancelled is not None and cancelled():
-        return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "操作已取消。"}}
+        return {"status": "cancelled", "root": discovered["root"], "repository": True, "error": {"code": "cancelled", "message": "Operation cancelled."}}
     if process.returncode != 0 and not truncated:
-        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "git_failed", "message": "Git 状态检查失败。"}}
+        return {"status": "error", "root": discovered["root"], "repository": True, "error": {"code": "git_failed", "message": "Git status check failed."}}
     output = _safe_status(captured)
     return {"status": "ok", "root": discovered["root"], "repository": True, "porcelain": output[:MAX_OUTPUT_CHARS], "truncated": truncated or len(output) > MAX_OUTPUT_CHARS}

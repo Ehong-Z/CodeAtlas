@@ -11,9 +11,9 @@ def filter_skills(entries, query):
         if not (key if ":" in query else name).casefold().startswith(query):
             continue
         description = " ".join(entry["description"].split())
-        flags = "[项目]" if scope == "project" else "[个人]"
+        flags = "[Project]" if scope == "project" else "[Global]"
         if entry["manual_only"]:
-            flags += " [仅手动]"
+            flags += " [Manual only]"
         matches.append((f"/skill {key}", f"{flags} {description}"))
     return matches
 

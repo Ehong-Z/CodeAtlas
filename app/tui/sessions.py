@@ -34,15 +34,15 @@ class SessionPicker:
         self.container = HSplit([
             Window(FormattedTextControl(self._title), height=2, style="class:title", wrap_lines=False),
             ConditionalContainer(HSplit([
-                VSplit([Window(FormattedTextControl("❯ "), width=2), self.query], height=1),
-                Window(height=1, char="─", style="class:input-rule"),
+                VSplit([Window(FormattedTextControl(self.ui._text("❯ ")), width=2), self.query], height=1),
+                Window(height=1, char=self.ui._text("─"), style="class:input-rule"),
                 Window(FormattedTextControl(self._rows), wrap_lines=False),
             ]), filter=Condition(lambda: self.selected is None)),
             ConditionalContainer(self.preview, filter=Condition(lambda: self.selected is not None)),
             ConditionalContainer(Window(FormattedTextControl(self._action), height=1),
                 filter=Condition(lambda: self.selected is not None)),
             Window(FormattedTextControl(self._message), height=1, style="class:hint", wrap_lines=False),
-            Window(height=1, char="─", style="class:input-rule"),
+            Window(height=1, char=self.ui._text("─"), style="class:input-rule"),
             Window(FormattedTextControl(self._hint), height=1, style="class:hint", wrap_lines=False),
         ], modal=True)
 
@@ -82,15 +82,15 @@ class SessionPicker:
         return min(12, max(1, self.ui._size()[1] - 9))
 
     def _title(self):
-        return fit("历史会话 / 预览" if self.selected is not None else "历史会话 · 当前工作区", self.ui._size()[0], pad=False)
+        return fit("Session preview" if self.selected is not None else "Sessions · Current workspace", self.ui._size()[0], pad=False)
 
     def _rows(self):
         width, _ = self.ui._size()
         items = self._items()
         if not items:
-            text = "正在读取会话…" if self.waiting else "尚未读取会话" if self.data is None else "没有匹配的会话" if self.query.text.strip() else "暂无已保存会话"
+            text = "Loading sessions..." if self.waiting else "Sessions not loaded" if self.data is None else "No matching sessions" if self.query.text.strip() else "No saved sessions"
             if self.data and self.data.get("status") != "ok":
-                text = "会话记录不可用；Ctrl+R 重试"
+                text = "Session unavailable; Ctrl+R retries"
             return [("class:hint", fit(text, width, pad=False))]
         self.index = min(self.index, len(items) - 1)
         budget = self._budget()
@@ -101,18 +101,18 @@ class SessionPicker:
             if rows:
                 rows.append(("", "\n"))
             rows.extend(session_row(items[index], selected=index == self.index, width=width))
-        return rows
+        return [(style, self.ui._text(text)) for style, text in rows]
 
     def _message(self):
         data = self.detail if self.selected is not None else self.data
         text = self.message or observed(data)
         if self.selected is None and self._items():
             text = f"{self.index + 1}/{len(self._items())} · " + text
-        return fit(text, self.ui._size()[0], pad=False)
+        return fit(self.ui._text(text), self.ui._size()[0], pad=False)
 
     def _hint(self):
-        text = ("↑↓ 滚动 · " + ("Enter 核对并继续 · " if self._can_resume() else "") + "Esc 返回列表 · Ctrl+R 刷新") if self.selected is not None else "输入搜索 · ↑↓ 选择 · Enter 预览 · Esc 返回 · Ctrl+R 刷新"
-        return fit(text, self.ui._size()[0], pad=False)
+        text = ("↑↓ scroll · " + ("Enter verify and resume · " if self._can_resume() else "") + "Esc back to list · Ctrl+R refresh") if self.selected is not None else "Search · ↑↓ select · Enter preview · Esc back · Ctrl+R refresh"
+        return fit(self.ui._text(text), self.ui._size()[0], pad=False)
 
     def refresh(self):
         if self.waiting:
@@ -120,9 +120,9 @@ class SessionPicker:
         name, argument = ("session", self.selected["session_id"]) if self.selected is not None else ("sessions", "")
         if self.ui.controller.request_view(name, argument):
             self.waiting = name + (":" + argument if argument else "")
-            self.message = "正在读取预览…" if self.selected is not None else "正在读取会话；可以继续搜索。"
+            self.message = "Loading preview..." if self.selected is not None else "Loading sessions; search remains available."
         else:
-            self.message = "当前无法读取；显示最近快照，任务结束后 Ctrl+R 重试。"
+            self.message = "Cannot load; latest snapshot shown; Ctrl+R after task to retry."
 
     def observe(self, event):
         if event.get("type") == "view_loaded" and event.get("key") == self.waiting:
@@ -134,30 +134,30 @@ class SessionPicker:
                 self._render_preview()
         elif event.get("type") == "worker_error" and self.waiting:
             self.waiting = ""
-            self.message = "读取失败；Ctrl+R 重试，Esc 返回。"
+            self.message = "Load failed; Ctrl+R retry, Esc back."
 
     def _render_preview(self):
         width, _ = self.ui._size()
         data = self.detail or {}
         if data.get("status") != "ok":
-            text = "预览不可用；Ctrl+R 重试。\n" + safe_text(data.get("error", {}).get("code", ""))
+            text = "Preview unavailable; Ctrl+R retries.\n" + safe_text(data.get("error", {}).get("code", ""))
         else:
             session = data.get("session", {})
-            lines = [session_title(self.selected), "", "会话 " + safe_text(session.get("session_id")),
-                "工作区 " + safe_text(session.get("workspace")), "状态 " + safe_text(session.get("status", "unknown")), ""]
+            lines = [session_title(self.selected), "", "Session " + safe_text(session.get("session_id")),
+                "Workspace " + safe_text(session.get("workspace")), "Status " + safe_text(session.get("status", "unknown")), ""]
             # The bounded inspection API deliberately omits full conversation bodies.
             answers = [event for event in data.get("events", []) if event.get("type") == "run_finished" and event.get("answer")]
             if answers:
-                lines.append("最近已记录结果")
+                lines.append("Latest recorded result")
                 for event in answers[-3:]:
                     answer = safe_text(event["answer"])
-                    lines.extend(["", answer[:2000] + ("\n[结果已截断]" if len(answer) > 2000 else "")])
+                    lines.extend(["", answer[:2000] + ("\n[Result truncated]" if len(answer) > 2000 else "")])
             else:
-                lines.append("此范围内没有已记录的回答。")
+                lines.append("No recorded answer in this range.")
                 for event in data.get("events", [])[-8:]:
                     lines.append(f"{timestamp(event.get('timestamp', event.get('created_at')))}  {safe_text(event.get('type'))}  {safe_text(event.get('status', ''))}")
-            lines.extend(["", f"操作 {len(data.get('operations', []))} · 检查点 {len(data.get('checkpoints', []))} · 回执 {len(data.get('receipts', []))}",
-                "继续前核对工作区与操作结果；旧审批不会重放。"])
+            lines.extend(["", f"Operations {len(data.get('operations', []))} · Checkpoint {len(data.get('checkpoints', []))} · Receipt {len(data.get('receipts', []))}",
+                "Verify workspace and outcome before resuming; approvals are not replayed."])
             text = "\n".join(lines)
         text = wrap(text, width)
         if self.preview.text != text:
@@ -172,27 +172,27 @@ class SessionPicker:
             and session.get("policy_version") == CHAT_POLICY_VERSION and not data.get("operations"))
 
     def _action(self):
-        label = "› 核对并继续此会话" if self._can_resume() else "正在读取预览…" if self.waiting else "只读记录" if self.detail else "尚未读取预览 · Ctrl+R 重试"
+        label = "› Verify and resume session" if self._can_resume() else "Loading preview..." if self.waiting else "Read-only record" if self.detail else "Preview not loaded · Ctrl+R retries"
         return [("class:title", fit(label, self.ui._size()[0], pad=False))]
 
     def enter(self):
         if self.selected is not None:
             if self._can_resume():
                 if self.ui.state.approval or self.ui.state.closing:
-                    self.message = "请先处理当前审批或退出。"
+                    self.message = "Resolve current approval or exit first."
                 elif self.ui.command("/resume " + self.selected["session_id"]):
                     self.close()
                     self.ui.state.follow = True
-                    self.ui.state.notice = "正在核对历史会话与工作区…"
+                    self.ui.state.notice = "Verifying session and workspace..."
                 else:
-                    self.message = "当前不能继续；请先完成当前任务或结果核对。"
+                    self.message = "Finish current task or reconcile outcome before resuming."
             return
         items = self._items()
         if self.waiting or not items:
             return
         self.selected = items[min(self.index, len(items) - 1)]
         self.detail = None
-        self.preview.buffer.set_document(Document("正在读取预览…"), bypass_readonly=True)
+        self.preview.buffer.set_document(Document("Loading preview..."), bypass_readonly=True)
         self.refresh()
         self.ui.app.layout.focus(self.preview)
 

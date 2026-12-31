@@ -25,7 +25,7 @@ _CONTEXT_KEYS = frozenset({"turn_id", "span_id", "parent_span_id", "call_id", "t
 def observe_processes(observer, *, context=None):
     """Bind an in-memory observer to managed children in the current task."""
     if observer is not None and not callable(observer):
-        raise TypeError("进程观察器必须是可调用对象。")
+        raise TypeError("The process observer must be callable.")
     safe_context = {key: value for key, value in (context or {}).items() if key in _CONTEXT_KEYS and isinstance(value, str) and len(value) <= 128}
     token = _PROCESS_OBSERVER.set((observer, safe_context))
     try:
@@ -44,17 +44,17 @@ class ProcessResult:
 
 def run_bounded_process(command, *, environment, input_bytes=b"", timeout_seconds=5, max_output_bytes=65536, cancelled=None, deadline=None, observer=None, context=None, cwd=None, managed_tree=False):
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-        raise ValueError("进程超时无效。")
+        raise ValueError("Invalid process timeout.")
     if type(max_output_bytes) is not int or not 1 <= max_output_bytes <= 1024 * 1024:
-        raise ValueError("进程输出预算无效。")
+        raise ValueError("Invalid process output budget.")
     if not isinstance(input_bytes, bytes) or len(input_bytes) > 20 * 1024 * 1024:
-        raise ValueError("进程输入预算无效。")
+        raise ValueError("Invalid process input budget.")
     if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
-        raise ValueError("进程截止时间无效。")
+        raise ValueError("Invalid process deadline.")
     inherited_observer, inherited_context = _PROCESS_OBSERVER.get()
     observer = observer if observer is not None else inherited_observer
     if observer is not None and not callable(observer):
-        raise TypeError("进程观察器必须是可调用对象。")
+        raise TypeError("The process observer must be callable.")
     process_context = {key: value for key, value in {**inherited_context, **(context or {})}.items() if key in _CONTEXT_KEYS and isinstance(value, str) and len(value) <= 128}
     if "span_id" in process_context:
         process_context["parent_span_id"] = process_context["span_id"]

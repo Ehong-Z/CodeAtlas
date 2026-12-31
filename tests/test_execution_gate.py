@@ -67,6 +67,7 @@ class ExecutionGateTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), before)
         self.assertEqual(self.backend.calls, [])
         self.assertEqual(previews[0]["manifest"]["files"][0]["path"], "tests/test_example.py")
+        self.assertEqual(previews[0]["policy_decision"], self.gate.policy.decide("run_tests"))
         self.assertEqual(self.gate.propose_tests(self.arguments)["error"]["code"], "previously_denied")
 
     def test_execution_requires_preview_confirmation_and_single_use(self):

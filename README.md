@@ -47,6 +47,7 @@ python3 -m venv .venv
 | --- | --- |
 | `/settings` | 配置模型和凭据 |
 | `/sessions` | 查看持久化会话 |
+| `--logs SESSION_ID` | 只读查看持久化执行日志，可用 `--log-type` 和 `--log-limit` 过滤 |
 | `/approve` / `/deny` | 审批或拒绝操作 |
 | `/memory` | 查看项目记忆 |
 | `/skills` | 查看可用技能 |

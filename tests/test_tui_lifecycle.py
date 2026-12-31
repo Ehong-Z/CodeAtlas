@@ -96,7 +96,7 @@ class TuiLifecycleTests(unittest.TestCase):
     def test_standalone_draft_outcome_is_saved_and_emitted_even_on_save_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = self.controller(Path(directory))
-            conversation = SimpleNamespace(messages=[{"role": "system", "content": "system"}], turns=2, link_operation_session=Mock(), save=Mock(side_effect=PersistenceError("disk")))
+            conversation = SimpleNamespace(messages=[{"role": "system", "content": "system"}], turns=2, link_operation_session=Mock(), restore_execution_evidence=Mock(), save=Mock(side_effect=PersistenceError("disk")))
             controller._conversation = conversation
             gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), policy=SimpleNamespace(context=SimpleNamespace(run_id="run-1")), close=Mock())
             registry = Mock()
@@ -113,7 +113,7 @@ class TuiLifecycleTests(unittest.TestCase):
     def test_final_save_failure_keeps_actual_unknown_outcome_and_session(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = self.controller(Path(directory))
-            conversation = SimpleNamespace(session_id="chat", turns=3, link_operation_session=Mock(), save=Mock(side_effect=[None, PersistenceError("disk failed")]))
+            conversation = SimpleNamespace(session_id="chat", turns=3, link_operation_session=Mock(), restore_execution_evidence=Mock(), save=Mock(side_effect=[None, PersistenceError("disk failed")]))
             runner = SimpleNamespace(messages=[{"role": "system", "content": "system"}], ask=Mock(return_value=ChatTurn("unknown", error_code="cleanup_unconfirmed")))
             gate = SimpleNamespace(approvals=SimpleNamespace(session_id="operation-session"), policy=SimpleNamespace(context=SimpleNamespace(run_id="run-1")), close=Mock())
             controller._conversation = conversation
@@ -253,8 +253,8 @@ class TerminalMemoryBoundsTests(unittest.TestCase):
         self.assertLessEqual(len(state.entries), 600)
         self.assertEqual(state.entries[-1].key, "call-699")
         self.assertTrue(state.transcript_truncated)
-        self.assertIn("截断", transcript(state).splitlines()[0])
-        self.assertIn("截断", state.notice)
+        self.assertIn("truncated", transcript(state).splitlines()[0])
+        self.assertIn("truncated", state.notice)
 
     def test_oversized_stream_keeps_recent_text_under_total_display_budget(self):
         state = TerminalState()
@@ -287,7 +287,7 @@ class TerminalMemoryBoundsTests(unittest.TestCase):
         self.assertEqual(state.completion_report["unverified"], ["tests_not_executed"])
         self.assertEqual(state.last_run["status"], "unknown")
         self.assertEqual(state.approval["operation"]["operation_id"], "pending")
-        self.assertIn("缓存", state.notice)
+        self.assertIn("cached", state.notice)
 
 
 if __name__ == "__main__":

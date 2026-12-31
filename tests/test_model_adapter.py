@@ -1,6 +1,8 @@
 import json
 import os
 import math
+import socket
+import ssl
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -43,6 +45,53 @@ class RaisingResponse(ResponseDouble):
 
 
 class ModelAdapterTests(unittest.TestCase):
+    def test_transport_diagnostics_classify_without_private_exception_text(self):
+        failures = ((socket.gaierror("private-secret"), "dns"),
+                    (ssl.SSLCertVerificationError("private-secret"), "tls_certificate"),
+                    (ssl.SSLError("private-secret"), "tls"),
+                    (TimeoutError("private-secret"), "timeout"),
+                    (ConnectionResetError("private-secret"), "connection_reset"),
+                    (ConnectionRefusedError("private-secret"), "connection_refused"),
+                    (URLError("private-secret"), "unknown"))
+        for failure, category in failures:
+            with self.subTest(category=category):
+                actual = failure if isinstance(failure, URLError) else URLError(failure)
+
+                def opener(request, timeout):
+                    raise actual
+
+                model = OpenAICompatibleModel("https://model.test", "demo", opener=opener)
+                with self.assertRaises(ModelError) as raised:
+                    model.complete([{"role": "user", "content": "hello"}])
+                self.assertEqual(raised.exception.diagnostic, {"phase": "open", "category": category})
+                self.assertNotIn("private-secret", str(raised.exception.diagnostic))
+                self.assertEqual(raised.exception.code, "timeout" if category == "timeout" else "network_error")
+
+    def test_read_diagnostics_preserve_codes_and_close_response(self):
+        for stream, phase, code in ((False, "response_read", "network_error"), (True, "stream_read", "stream_interrupted")):
+            with self.subTest(stream=stream):
+                class ResetResponse(ResponseDouble):
+                    def read(self, limit=-1):
+                        raise ConnectionResetError("private-secret")
+
+                    def readline(self, limit=-1):
+                        raise ConnectionResetError("private-secret")
+
+                response = ResetResponse()
+                model = OpenAICompatibleModel("https://model.test", "demo", opener=lambda *args, **kwargs: response)
+                with self.assertRaises(ModelError) as raised:
+                    if stream:
+                        list(model.stream([{"role": "user", "content": "hello"}]))
+                    else:
+                        model.complete([{"role": "user", "content": "hello"}])
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(raised.exception.diagnostic, {"phase": phase, "category": "connection_reset"})
+                self.assertTrue(response.closed)
+
+    def test_diagnostic_rejects_untrusted_fields(self):
+        error = ModelError("network_error", diagnostic={"phase": "open", "category": "dns", "secret": "private"})
+        self.assertIsNone(error.diagnostic)
+
     def test_registry_tools_are_wrapped_for_chat_completions_without_mutation(self):
         requests = []
         function = {"name": "read_file", "description": "Read one file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}}

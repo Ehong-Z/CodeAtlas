@@ -27,20 +27,20 @@ class MetricsTests(unittest.TestCase):
 
     def test_overview_is_compact_and_charts_only_render_when_expanded(self):
         state = self.state()
-        with patch("app.tui.views.line_chart", return_value="速率图") as chart:
+        with patch("app.tui.views.line_chart", return_value="Rate") as chart:
             text = render_view("metrics", state)
             chart.assert_not_called()
-            self.assertIn("暂无运行记录", text)
-            self.assertIn("模型轮数  未记录 / 10", text)
-            self.assertIn("配置上限", text)
-            self.assertIn("非整个会话累计", text)
+            self.assertIn("No run records", text)
+            self.assertIn("Model calls  Unknown / 10", text)
+            self.assertIn("Configured limit", text)
+            self.assertIn("not lifetime totals", text)
             self.assertLess(len(text.splitlines()), 15)
             self.assertNotIn("tokens", text)
             state.metrics_expanded = True
             text = render_view("metrics", state)
             chart.assert_called_once()
-            self.assertIn("速率图", text)
-            self.assertIn("活动数据尚不可用", text)
+            self.assertIn("Rate", text)
+            self.assertIn("Activity unavailable", text)
 
     def test_budgets_use_latest_task_and_actual_limits_and_exclude_proposed_tools(self):
         state = self.state()
@@ -53,15 +53,15 @@ class MetricsTests(unittest.TestCase):
              "remaining_tool_calls": 16, "output_chars": 80},
         ])
         text = render_view("metrics", state)
-        self.assertIn("模型轮数  1 / 8", text)
-        self.assertIn("工具次数  0 / 16 · 0%", text)
-        self.assertIn("输出字符  80 / 800 · 10%", text)
-        self.assertNotIn("配置上限", text)
+        self.assertIn("Model calls  1 / 8", text)
+        self.assertIn("Tool calls  0 / 16 · 0%", text)
+        self.assertIn("Output chars  80 / 800 · 10%", text)
+        self.assertNotIn("Configured limit", text)
         state.last_run = {"turn_id": "old", "model_calls": 9}
         state.events.append({"type": "turn_started", "prompt": "next"})
         text = render_view("metrics", state)
-        self.assertIn("模型轮数  未记录 / 10", text)
-        self.assertIn("输出字符  未记录", text)
+        self.assertIn("Model calls  Unknown / 10", text)
+        self.assertIn("Output chars  Unknown", text)
 
     def test_replayed_partial_run_uses_only_its_counters_and_recorded_zero(self):
         state = self.state()
@@ -71,13 +71,13 @@ class MetricsTests(unittest.TestCase):
         ])
         state.last_run = {"turn_id": "new", "model_calls": 2, "tool_calls": 0, "output_chars": 0}
         text = render_view("metrics", state)
-        self.assertIn("模型轮数  2 / 10", text)
-        self.assertIn("工具次数  0 / 20", text)
-        self.assertIn("输出字符  0 / 1000", text)
+        self.assertIn("Model calls  2 / 10", text)
+        self.assertIn("Tool calls  0 / 20", text)
+        self.assertIn("Output chars  0 / 1000", text)
         self.assertNotIn("19 /", text)
         state.last_run = None
         state.events[-1]["remaining_tool_calls"] = 10
-        self.assertIn("工具次数  未记录 / 20", render_view("metrics", state))
+        self.assertIn("Tool calls  Unknown / 20", render_view("metrics", state))
 
     def test_invalid_samples_are_not_charted_and_layouts_fit(self):
         state = self.state()
@@ -89,7 +89,7 @@ class MetricsTests(unittest.TestCase):
         for width in (40, 80, 120):
             text = render_view("metrics", state, width)
             self.assertTrue(all(cell_width(line) <= width - 4 for line in text.splitlines()))
-            self.assertIn("0 个实际样本", text)
+            self.assertIn("0 recorded samples", text)
             self.assertNotIn("nan", text)
             self.assertNotIn("inf", text)
         state.apply({"type": "conversation"})
@@ -107,11 +107,11 @@ class MetricsTests(unittest.TestCase):
             self.assertIn("pending", text)
             self.assertNotIn("done", text)
             self.assertIn("matched", text)
-            self.assertIn("结果仍待确认", text)
-            self.assertIn("已截断", text)
+            self.assertIn("Outcome remains unknown", text)
+            self.assertIn("Truncated", text.replace("\n", ""))
             self.assertTrue(all(cell_width(line) <= width - 4 for line in text.splitlines()))
         state.views["reconciliation:ops"]["operations"] = []
-        self.assertIn("不代表全部结果已确认", render_view("reconciliation", state))
+        self.assertIn("other outcomes may still be unknown", render_view("reconciliation", state))
 
 
 class MetricsInputTests(unittest.IsolatedAsyncioTestCase):
@@ -161,7 +161,7 @@ class MetricsInputTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("/reconcile", dict(ui._filtered_commands()))
             ui.state.status, ui.state.operation_session_id = "unknown", "ops"
             self.assertIn("/reconcile", dict(ui._filtered_commands()))
-            self.assertIn("检查操作结果", ui._status())
+            self.assertIn("inspect outcome", ui._status())
             ui.draft.buffer.document = Document("保留草稿", 2)
             with patch.object(ui.controller, "request_view", return_value=False):
                 self.assertFalse(ui.command("/reconcile"))
@@ -205,7 +205,7 @@ class MetricsInputTests(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: len(ui._selectable_rows()) == 1 and not ui.controller.active.is_set())
                 self.assertEqual(ui._selectable_rows()[0]["operation_id"], "operation-recovery")
                 pipe.send_text("\r")
-                await wait_until(lambda: "核对结果" in ui.body.text and not ui.controller.active.is_set())
+                await wait_until(lambda: "Reconciliation result" in ui.body.text and not ui.controller.active.is_set())
                 result = ui.state.views["reconciliation-result:" + fixture.session_id]
                 self.assertEqual(result["status"], "unknown")
                 self.assertFalse(result["replayed"])

@@ -32,7 +32,7 @@ def _failure(code, *, status="denied"):
 def _read_metadata(marker, relative, maximum, *, optional=False):
     target = marker / relative
     if not target.is_relative_to(marker):
-        raise ValueError("Git 元数据路径无效。")
+        raise ValueError("Invalid Git metadata path.")
     _check_existing_components(target)
     try:
         before = target.lstat()
@@ -41,26 +41,26 @@ def _read_metadata(marker, relative, maximum, *, optional=False):
             return None
         raise
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > maximum:
-        raise ValueError("Git 元数据类型或大小不受支持。")
+        raise ValueError("Unsupported Git metadata type or size.")
     with target.open("rb") as stream:
         content = stream.read(maximum + 1)
         after = os.fstat(stream.fileno())
     fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
     if len(content) > maximum or any(getattr(before, field) != getattr(after, field) for field in fields):
-        raise ValueError("Git 元数据已变化。")
+        raise ValueError("Git metadata changed.")
     return content
 
 
-def _head(marker):
-    value = _read_metadata(marker, "HEAD", 4096).decode("utf-8").strip()
+def _head(marker, value=None):
+    value = _read_metadata(marker, "HEAD", 4096).decode("utf-8").strip() if value is None else value
     for _ in range(5):
         if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
             return value
         if not value.startswith("ref: refs/"):
-            raise ValueError("Git HEAD 不受支持。")
+            raise ValueError("Unsupported Git HEAD.")
         reference = value[5:]
         if "\\" in reference or ":" in reference or any(part in {"", ".", ".."} for part in reference.split("/")):
-            raise ValueError("Git 引用路径无效。")
+            raise ValueError("Invalid Git reference path.")
         content = _read_metadata(marker, reference, 4096, optional=True)
         if content is not None:
             value = content.decode("ascii").strip()
@@ -78,7 +78,24 @@ def _head(marker):
                 return None
         else:
             return None
-    raise ValueError("Git 引用层数超过限制。")
+    raise ValueError("Git reference depth limit exceeded.")
+
+
+def _copy_index(marker, target, *, optional=False):
+    source = marker / "index"
+    try:
+        before = source.lstat()
+    except FileNotFoundError:
+        if optional:
+            return
+        raise
+    content = _read_metadata(marker, "index", MAX_INDEX_BYTES)
+    after = source.lstat()
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+    if any(getattr(before, field) != getattr(after, field) for field in fields):
+        raise ValueError("Git index metadata changed.")
+    target.write_bytes(content)
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def _prepare_metadata(root, directory):
@@ -86,11 +103,11 @@ def _prepare_metadata(root, directory):
     object_directory = marker / "objects"
     _check_existing_components(object_directory)
     if not object_directory.is_dir():
-        raise ValueError("Git 对象目录不可用。")
+        raise ValueError("Git object directory unavailable.")
     for relative in ("objects/info/alternates", "objects/info/http-alternates"):
         alternate = marker / relative
         if alternate.exists() or alternate.is_symlink():
-            raise ValueError("Git 对象替代路径默认拒绝。")
+            raise ValueError("Git alternate object paths are denied by default.")
     pending = [object_directory]
     entries = 0
     while pending:
@@ -98,31 +115,39 @@ def _prepare_metadata(root, directory):
         for target in current.iterdir():
             entries += 1
             if entries > 10000 or _is_reparse_point(target):
-                raise ValueError("Git 对象目录链接或规模不受支持。")
+                raise ValueError("Unsupported Git object directory links or size.")
             metadata = target.lstat()
             if stat.S_ISDIR(metadata.st_mode):
                 pending.append(target)
             elif not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                raise ValueError("Git 对象文件类型不受支持。")
+                raise ValueError("Unsupported Git object file type.")
     configuration = configparser.ConfigParser(interpolation=None, strict=False)
     content = _read_metadata(marker, "config", 256 * 1024, optional=True)
     if content:
         configuration.read_string(content.decode("utf-8"))
     object_format = configuration.get("extensions", "objectformat", fallback="sha1")
     if object_format not in {"sha1", "sha256"}:
-        raise ValueError("Git 对象格式不受支持。")
+        raise ValueError("Unsupported Git object format.")
     head = _head(marker)
-    index = _read_metadata(marker, "index", MAX_INDEX_BYTES, optional=True)
     safe = Path(directory)
     (safe / "objects").mkdir()
     (safe / "refs").mkdir()
     (safe / "HEAD").write_text((head or "ref: refs/heads/unborn") + "\n", encoding="ascii")
     settings = "[core]\nrepositoryformatversion = 0\nbare = false\n"
     if object_format == "sha256":
-        settings = "[core]\nrepositoryformatversion = 1\nbare = false\n[extensions]\nobjectformat = sha256\n"
+        settings = "[core]\nrepositoryformatversion = 1\nbare = false\n"
+    for name in ("autocrlf", "eol", "filemode"):
+        if configuration.has_option("core", name):
+            value = configuration.get("core", name).strip().lower()
+            allowed = {"autocrlf": {"true", "false", "input"}, "eol": {"lf", "crlf", "native"},
+                       "filemode": {"true", "false"}}
+            if value not in allowed[name]:
+                raise ValueError("Invalid Git core configuration value.")
+            settings += f"{name} = {value}\n"
+    if object_format == "sha256":
+        settings += "[extensions]\nobjectformat = sha256\n"
     (safe / "config").write_text(settings, encoding="ascii")
-    if index is not None:
-        (safe / "index").write_bytes(index)
+    _copy_index(marker, safe / "index", optional=True)
     return safe, object_directory
 
 
@@ -130,11 +155,11 @@ def _parse_nul_paths(raw):
     if not raw:
         return []
     if not raw.endswith(b"\0"):
-        raise ValueError("Git 路径输出格式无效。")
+        raise ValueError("Invalid Git path output format.")
     paths = []
     for record in raw[:-1].split(b"\0"):
         if not record:
-            raise ValueError("Git 路径输出包含空记录。")
+            raise ValueError("Git path output contains empty records.")
         path = record.decode("utf-8")
         relative = _relative_path(path)
         paths.append(relative.as_posix())
@@ -145,24 +170,24 @@ def _parse_index_paths(root, raw, *, tree=False):
     if not raw:
         return [], set()
     if not raw.endswith(b"\0"):
-        raise ValueError("Git 索引路径输出格式无效。")
+        raise ValueError("Invalid Git index path output format.")
     paths = []
     objects = set()
     for record in raw[:-1].split(b"\0"):
         if b"\t" not in record:
-            raise ValueError("Git 索引路径输出格式无效。")
+            raise ValueError("Invalid Git index path output format.")
         metadata, encoded_path = record.split(b"\t", 1)
         pattern = rb"([0-9]{6}) blob ([0-9a-f]{40}|[0-9a-f]{64})" if tree else rb"([0-9]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) [0-3]"
         matched = re.fullmatch(pattern, metadata)
         if matched is None or matched.group(1) not in {b"100644", b"100755"}:
-            raise ValueError("Git 索引记录无效。")
+            raise ValueError("Invalid Git index record.")
         path = encoded_path.decode("utf-8")
         relative = _relative_path(path)
         if is_sensitive_path(relative):
             raise PermissionError("sensitive_tracked_path")
         target = root / relative
         if target.exists() and (_is_reparse_point(target) or target.is_dir()):
-            raise ValueError("Git 工作树路径不是普通文件。")
+            raise ValueError("The Git worktree path is not a regular file.")
         _check_existing_components(target)
         if target.exists() and target.stat().st_size > MAX_DIFF_FILE_BYTES:
             raise PermissionError("tracked_file_budget_exhausted")

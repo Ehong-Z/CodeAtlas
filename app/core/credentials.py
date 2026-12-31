@@ -11,7 +11,7 @@ from app.core.model_settings import validate_endpoint
 
 class CredentialError(OSError):
     def __init__(self):
-        super().__init__("系统凭据库不可用，密钥仅本次有效。")
+        super().__init__("The system credential store is unavailable; the key is valid for this session only.")
 
 
 class _Credential(ctypes.Structure):

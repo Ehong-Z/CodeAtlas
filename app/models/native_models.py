@@ -59,7 +59,7 @@ def _dump(value):
     try:
         return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except (ValueError, TypeError, RecursionError):
-        raise ModelConfigurationError("模型请求参数不是有效JSON。") from None
+        raise ModelConfigurationError("Model request arguments are not valid JSON.") from None
 
 
 def _state(protocol, data):
@@ -71,22 +71,22 @@ def _state(protocol, data):
 
 def _calls_match(calls, native):
     if len(calls) != len(native):
-        raise ModelConfigurationError("模型历史的工具状态不一致。")
+        raise ModelConfigurationError("Inconsistent tool state in model history.")
     for call, (name, arguments) in zip(calls, native):
         if call["function"]["name"] != name or decode_arguments(call["function"]["arguments"]) != arguments:
-            raise ModelConfigurationError("模型历史的工具状态不一致。")
+            raise ModelConfigurationError("Inconsistent tool state in model history.")
 
 
 def _tool_functions(tools):
     if tools is None:
         return None
     if not isinstance(tools, list):
-        raise ModelConfigurationError("工具定义必须是数组。")
+        raise ModelConfigurationError("Tool definitions must be an array.")
     functions = []
     for tool in tools:
         function = tool.get("function") if isinstance(tool, dict) and tool.get("type") == "function" else tool
         if not isinstance(function, dict) or not isinstance(function.get("name"), str) or not function["name"].strip() or not isinstance(function.get("parameters", {}), dict):
-            raise ModelConfigurationError("工具定义无效。")
+            raise ModelConfigurationError("Invalid tool definition.")
         functions.append(copy.deepcopy(function))
     return functions
 
@@ -124,7 +124,7 @@ class _NativeModel(OpenAICompatibleModel):
         try:
             request = urllib_request.Request(url, data=_dump(payload).encode("utf-8"), headers=headers, method="POST")
         except (ValueError, UnicodeError):
-            raise ModelConfigurationError("模型端点或凭据无效。") from None
+            raise ModelConfigurationError("Invalid model endpoint or credentials.") from None
         return request, key
 
     def _read_native_json(self, response):
@@ -195,16 +195,16 @@ class AnthropicMessagesModel(_NativeModel):
         if effort == "none":
             return {"thinking": {"type": "disabled"}}
         if effort not in {"low", "medium", "high", "xhigh", "max"}:
-            raise ModelConfigurationError("Anthropic不支持此推理强度。")
+            raise ModelConfigurationError("Anthropic does not support this reasoning effort.")
         # Adaptive thinking starts with the Claude 4.6 generation. Keep legacy
         # models usable by omitting the option, and reject unsupported overrides.
         match = re.match(r"claude-(opus|sonnet)-(\d+)-(\d+)(?:-|$)", self.model_name)
         if match is None or (int(match[2]), int(match[3])) < (4, 6):
-            raise ModelConfigurationError("该模型不支持自适应推理强度。")
+            raise ModelConfigurationError("This model does not support adaptive reasoning effort.")
         if effort == "xhigh" and (int(match[2]), int(match[3])) < (4, 7):
-            raise ModelConfigurationError("该模型不支持xhigh推理强度。")
+            raise ModelConfigurationError("This model does not support xhigh reasoning effort.")
         if effort == "max" and "opus" not in self.model_name:
-            raise ModelConfigurationError("该模型不支持max推理强度。")
+            raise ModelConfigurationError("This model does not support max reasoning effort.")
         return {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}}
 
     @staticmethod
@@ -253,17 +253,17 @@ class AnthropicMessagesModel(_NativeModel):
             if role == "assistant" and state and state["protocol"] == self.protocol:
                 data = state["data"]
                 if not isinstance(data, dict) or set(data) != {"content"}:
-                    raise ModelConfigurationError("Anthropic历史状态无效。")
+                    raise ModelConfigurationError("Invalid Anthropic history state.")
                 content = self._blocks(data["content"])
                 native = [item for item in content if item["type"] == "tool_use"]
                 _calls_match(calls, [(item["name"], item["input"]) for item in native])
                 if [item["id"] for item in native] != [call["id"] for call in calls]:
-                    raise ModelConfigurationError("Anthropic历史工具编号不一致。")
+                    raise ModelConfigurationError("Inconsistent Anthropic history tool IDs.")
             elif role == "assistant":
                 content.extend({"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": decode_arguments(call["function"]["arguments"])} for call in calls)
             converted.append({"role": role, "content": content})
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens <= 0):
-            raise ModelConfigurationError("max_tokens必须是正整数。")
+            raise ModelConfigurationError("max_tokens must be a positive integer.")
         payload = {"model": self.model_name, "messages": converted, "max_tokens": max_tokens if max_tokens is not None else 4096, "stream": stream, **self._thinking_options()}
         if systems:
             payload["system"] = "\n\n".join(systems)
@@ -304,6 +304,9 @@ class AnthropicMessagesModel(_NativeModel):
                     if message is not None or not isinstance(event.get("message"), dict):
                         raise _invalid("invalid_stream_chunk")
                     message = copy.deepcopy(event["message"])
+                    observer = getattr(self, "_usage_observer", None)
+                    if callable(observer):
+                        observer(message.get("usage"))
                     if message.get("role") != "assistant" or message.get("content") != []:
                         raise _invalid("invalid_stream_chunk")
                     continue
@@ -373,6 +376,9 @@ class AnthropicMessagesModel(_NativeModel):
                         if not isinstance(event["usage"], dict):
                             raise _invalid("invalid_stream_chunk")
                         message["usage"] = {**message.get("usage", {}), **event["usage"]}
+                        observer = getattr(self, "_usage_observer", None)
+                        if callable(observer):
+                            observer(message["usage"])
                 elif kind == "message_stop":
                     if active or not reason_seen:
                         raise _invalid("invalid_stream_chunk")
@@ -394,7 +400,7 @@ class GeminiModel(_NativeModel):
         super().__init__(endpoint, model_name, **options)
         parsed = urlsplit(self.endpoint)
         if parsed.query or parsed.fragment or parsed.username or parsed.password:
-            raise ModelConfigurationError("Gemini端点必须是不含查询参数的API根地址。")
+            raise ModelConfigurationError("The Gemini endpoint must be an API root URL without query parameters.")
         self.endpoint = self.endpoint.rstrip("/")
         self._thinking_options()
 
@@ -414,16 +420,16 @@ class GeminiModel(_NativeModel):
             pro = name.startswith("gemini-2.5-pro")
             if effort == "none":
                 if pro:
-                    raise ModelConfigurationError("Gemini 2.5 Pro不支持关闭思考。")
+                    raise ModelConfigurationError("Gemini 2.5 Pro does not support disabling thinking.")
                 value = 0
             elif effort in {"low", "medium", "high"}:
                 value = {"low": 1024, "medium": 8192, "high": 32768 if pro else 24576}[effort]
             else:
-                raise ModelConfigurationError("Gemini 2.5不支持此推理强度。")
+                raise ModelConfigurationError("Gemini 2.5 does not support this reasoning effort.")
             return {"thinkingBudget": value}
         supported = ("gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-pro", "gemini-3.1-flash-lite", "gemini-3-flash", "gemini-3-pro")
         if not any(name == prefix or name.startswith(prefix + "-") for prefix in supported):
-            raise ModelConfigurationError("此模型尚未支持显式推理强度，请选择默认。")
+            raise ModelConfigurationError("Explicit reasoning effort is not yet supported for this model; select default.")
         allowed = {"low", "medium", "high"}
         if any(name.startswith(prefix) for prefix in ("gemini-3-flash", "gemini-3.1-flash-lite", "gemini-3.5-", "gemini-3.6-")):
             allowed.add("minimal")
@@ -432,7 +438,7 @@ class GeminiModel(_NativeModel):
         if name.startswith("gemini-3.1-flash-lite-image"):
             allowed = {"minimal", "high"}
         if effort not in allowed:
-            raise ModelConfigurationError("此Gemini模型不支持该推理强度。")
+            raise ModelConfigurationError("This Gemini model does not support this reasoning effort.")
         return {"thinkingLevel": effort}
 
     @staticmethod
@@ -487,7 +493,7 @@ class GeminiModel(_NativeModel):
             if role == "assistant" and state and state["protocol"] == self.protocol:
                 data = state["data"]
                 if not isinstance(data, dict) or set(data) != {"parts"}:
-                    raise ModelConfigurationError("Gemini历史状态无效。")
+                    raise ModelConfigurationError("Invalid Gemini history state.")
                 parts = self._parts(data["parts"])
                 native = [item["functionCall"] for item in parts if "functionCall" in item]
                 _calls_match(calls, [(item["name"], item.get("args", {})) for item in native])
@@ -510,7 +516,7 @@ class GeminiModel(_NativeModel):
             generation["thinkingConfig"] = thinking
         if max_tokens is not None:
             if type(max_tokens) is not int or max_tokens <= 0:
-                raise ModelConfigurationError("max_tokens必须是正整数。")
+                raise ModelConfigurationError("max_tokens must be a positive integer.")
             generation["maxOutputTokens"] = max_tokens
         if generation:
             payload["generationConfig"] = generation
@@ -565,6 +571,9 @@ class GeminiModel(_NativeModel):
             for event_name, chunk in self._sse(response):
                 if chunk.get("candidates") == [] and isinstance(chunk.get("usageMetadata"), dict) and not (set(chunk) - {"candidates", "usageMetadata", "modelVersion", "responseId"}):
                     usage = chunk["usageMetadata"]
+                    observer = getattr(self, "_usage_observer", None)
+                    if callable(observer):
+                        observer(usage)
                     continue
                 if reason is not None:
                     raise _invalid("invalid_stream_chunk")
@@ -584,6 +593,9 @@ class GeminiModel(_NativeModel):
                         yield {"type": "delta", "text": part["text"]}
                 if chunk.get("usageMetadata") is not None:
                     usage = chunk["usageMetadata"]
+                    observer = getattr(self, "_usage_observer", None)
+                    if callable(observer):
+                        observer(usage)
                 if candidate.get("finishReason") is not None:
                     reason = candidate["finishReason"]
             if reason is None:

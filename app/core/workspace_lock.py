@@ -21,7 +21,7 @@ def ownership_root():
         import ctypes
         buffer = ctypes.create_unicode_buffer(32768)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 28, None, 0, buffer) != 0:
-            raise OSError("无法确定当前用户的固定状态目录。")
+            raise OSError("Cannot determine the fixed state directory for the current user.")
         root = Path(buffer.value)
     else:
         import pwd
@@ -40,12 +40,12 @@ def workspace_control_directory(workspace):
     root = root.resolve()
     workspace = Path(workspace_identity(workspace))
     if root.is_relative_to(workspace) or workspace.is_relative_to(root):
-        raise ValueError("工作区不能包含所有权目录，也不能位于所有权目录内。")
+        raise ValueError("The workspace must neither contain nor be inside the ownership directory.")
     _check_existing_components(root)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _check_existing_components(root)
     if sys.platform != "win32" and (root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022):
-        raise OSError("工作区锁根必须由当前用户独占管理。")
+        raise OSError("The workspace lock root must be managed exclusively by the current user.")
     directory = root / hashlib.sha256(workspace_identity(workspace).encode("utf-8")).hexdigest()
     _check_existing_components(directory)
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -85,7 +85,7 @@ class WorkspaceWriteLease:
     def acquire(self):
         with _guard:
             if not self._released or self.workspace in _held:
-                raise WorkspaceBusyError("工作区正由另一个写入入口使用。")
+                raise WorkspaceBusyError("The workspace is in use by another writer.")
             path = workspace_control_directory(self.workspace) / "write.lock"
             _check_existing_components(path)
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -93,7 +93,7 @@ class WorkspaceWriteLease:
                 metadata = os.fstat(descriptor)
                 current = path.lstat()
                 if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino):
-                    raise OSError("工作区锁文件身份无效。")
+                    raise OSError("Invalid workspace lock file identity.")
                 os.set_inheritable(descriptor, False)
                 if metadata.st_size == 0:
                     os.write(descriptor, b"\0")
@@ -106,7 +106,7 @@ class WorkspaceWriteLease:
                         import fcntl
                         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError as error:
-                    raise WorkspaceBusyError("工作区已被其他进程占用。") from error
+                    raise WorkspaceBusyError("The workspace is in use by another process.") from error
                 self._descriptor = descriptor
                 self._references = 1
                 self._released = False
@@ -138,7 +138,7 @@ class WorkspaceWriteLease:
     def assert_owned(self, workspace):
         with _guard:
             if self._released or self._pid != os.getpid() or _held.get(workspace_identity(workspace)) is not self:
-                raise WorkspaceBusyError("工作区所有权已经失效。")
+                raise WorkspaceBusyError("Workspace ownership is no longer valid.")
 
     def __enter__(self):
         return self.acquire()
@@ -157,7 +157,7 @@ def workspace_write_scope(workspace):
             lease._released = True  # This scope owns the initial reference.
         else:
             if lease._pid != os.getpid():
-                raise WorkspaceBusyError("不能继承其他进程的工作区所有权。")
+                raise WorkspaceBusyError("Workspace ownership cannot be inherited from another process.")
             lease._references += 1
     try:
         yield lease

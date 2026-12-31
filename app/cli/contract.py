@@ -62,7 +62,7 @@ class CliOutput:
             if not isinstance(error, dict):
                 error = {}
             if outcome in {"unknown", "conflict"} or (cli_exit_code and outcome != "cancelled") or error.get("code") not in {None, "cancelled"}:
-                message = error.get("message") or "退出时发生问题，请核对会话记录。"
+                message = error.get("message") or "Exit encountered a problem; inspect session records."
                 details = " ".join(f"{key}={payload[key]}" for key in ("session_id", "operation_session_id", "operation_id") if payload.get(key))
                 print(_safe_text(redact_value(f"{message} [{error.get('code') or outcome}] {details}")), file=sys.stderr, flush=True)
             return None
@@ -82,5 +82,5 @@ def invocation(renderer=None):
 def emit(payload, *, command, cli_exit_code=None, event_type="result", session_id=None, outcome=None):
     output = _output.get()
     if output is None:
-        raise RuntimeError("CLI 输出必须绑定当前调用。")
+        raise RuntimeError("CLI output must be bound to the current invocation.")
     return output.emit(payload, cli_exit_code=cli_exit_code, event_type=event_type, session_id=session_id, outcome=outcome)

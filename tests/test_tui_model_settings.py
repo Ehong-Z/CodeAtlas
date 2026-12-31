@@ -101,7 +101,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
                 screen = ui.app.renderer.last_rendered_screen
                 rendered = "\n".join("".join(screen.data_buffer[row][col].char for col in range(120)) for row in range(32))
                 self.assertIn("API Key ›", rendered)
-                self.assertIn("已输入 20 个字符", rendered)
+                self.assertIn("Entered 20 chars", rendered)
                 self.assertIn("*", rendered)
                 self.assertNotIn("synthetic-direct-key", rendered)
                 with patch("app.cli.model_settings.save_api_key") as save_key:
@@ -131,7 +131,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
                 panel._show("api_key", "invalid key")
                 with patch.object(ui.controller, "update_model") as update:
                     pipe.send_bytes(b"\x13")
-                    await wait_until(lambda: "密钥格式无效" in panel.message)
+                    await wait_until(lambda: "Invalid key" in panel.message)
                     update.assert_not_called()
                 self.assertNotIn("api_key", panel.payload)
                 self.assertEqual(ui.model_settings.api_key, "synthetic-existing-key")
@@ -139,7 +139,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
                 external = '[codeatlas]\nmodel_name = "external"\n'
                 ui.model_settings.path.write_text(external, encoding="utf-8")
                 pipe.send_bytes(b"\x13")
-                await wait_until(lambda: "保存失败" in panel.message)
+                await wait_until(lambda: "Save failed" in panel.message)
                 self.assertTrue(ui._settings_open)
                 self.assertEqual(panel.payload["api_key"], "synthetic-retry-key")
                 self.assertEqual(panel.editor.text, "")
@@ -297,7 +297,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
                 with patch("app.tui.model_settings.discover_models", side_effect=ModelDiscoveryError("authentication_error")):
                     panel.refresh()
                     await wait_until(lambda: not panel.loading)
-                    self.assertIn("读取失败", panel.message)
+                    self.assertIn("Load failed", panel.message)
                     pipe.send_text("manual-model")
                     await wait_until(lambda: panel.editor.text == "manual-model")
                     panel.index = next(i for i, item in enumerate(panel._items()) if item[0] == "model_name")
@@ -328,7 +328,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.15)
                     self.assertTrue(ui.app.layout.has_focus(panel.editor))
                     self.assertTrue(all(cell_width(text) <= columns - 2 for _, text in panel._rows()))
-                    self.assertIn("保存连接", "".join(text for _, text in panel._rows()))
+                    self.assertIn("Save", "".join(text for _, text in panel._rows()))
                     self.assertIn(panel.editor.window, ui.app.renderer.last_rendered_screen.cursor_positions)
                 pipe.send_bytes(b"\x03")
                 await wait_until(lambda: not ui._settings_open)
@@ -357,7 +357,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
             panel.save()
             self.assertEqual(ui.model_settings.path.read_text("utf-8"), external)
             self.assertEqual(ui.config.model_name, "current")
-            self.assertIn("保存失败", panel.message)
+            self.assertIn("Save failed", panel.message)
 
     async def test_changed_connection_discovery_uses_only_its_own_credential(self):
         with tempfile.TemporaryDirectory() as directory, create_pipe_input() as pipe:
@@ -391,7 +391,7 @@ class TuiModelSettingsTests(unittest.IsolatedAsyncioTestCase):
             panel.enter()
             self.assertEqual(panel.payload["model_protocol"], "anthropic_messages")
             self.assertEqual(panel.payload["model_endpoint"], "https://api.anthropic.com/v1")
-            self.assertIn("此连接", panel._key_label())
+            self.assertIn("this connection", panel._key_label())
             panel.close()
             self.assertEqual(ui.config.model_protocol, "openai_chat")
             self.assertFalse(ui.model_settings.path.exists())

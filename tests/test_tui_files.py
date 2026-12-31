@@ -65,7 +65,7 @@ class FileBrowserTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(ui.body.buffer.document.cursor_position_row, info.displayed_lines)
                         self.assertEqual(ui.draft.buffer.cursor_position, 3)
                     pipe.send_text("\r")
-                    await wait_until(lambda: ui.state.view == "file" and "只读" in ui.body.text)
+                    await wait_until(lambda: ui.state.view == "file" and "Read only" in ui.body.text)
                     pipe.send_text("\x1b[D")
                     await wait_until(lambda: ui.state.view == "files" and ui.row_index == 25)
                     pipe.send_bytes(b"\x1b")
@@ -126,13 +126,13 @@ class FileBrowserTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(ui.controller, "request_view", side_effect=read) as request, patch.object(ui.controller, "submit") as submit:
                     ui.command("/files")
                     pipe.send_text("src")
-                    await wait_until(lambda: "1 / 2 项" in ui.body.text)
+                    await wait_until(lambda: "1 / 2 items" in ui.body.text)
                     self.assertNotIn("README.md", ui.body.text)
                     pipe.send_text("\r")
                     await wait_until(lambda: ui.state.argument == "src" and "other.txt" in ui.body.text)
                     self.assertEqual(ui.file_search.text, "")
                     pipe.send_text("中文 notes")
-                    await wait_until(lambda: "1 / 2 项" in ui.body.text)
+                    await wait_until(lambda: "1 / 2 items" in ui.body.text)
                     pipe.send_text("\x1b[D")
                     await wait_until(lambda: ui.file_search.buffer.cursor_position == len("中文 notes") - 1)
                     self.assertEqual(ui.state.argument, "src")
@@ -146,7 +146,7 @@ class FileBrowserTests(unittest.IsolatedAsyncioTestCase):
                     await wait_until(lambda: ui.state.argument == "" and ui.file_search.text == "src")
                     self.assertEqual(ui.row_index, 0)
                     ui.file_search.text = "没有匹配项"
-                    await wait_until(lambda: "没有匹配文件" in ui.body.text)
+                    await wait_until(lambda: "No matching files" in ui.body.text)
                     count = request.call_count
                     pipe.send_text("\r")
                     await asyncio.sleep(.12)

@@ -29,7 +29,7 @@ def sequence_diagram(messages, width):
     # Port calculateLayout/buildLine/buildLifeline/renderMessage, without a parser.
     participants = list(dict.fromkeys(actor for source, target, _ in messages for actor in (source, target)))
     if not participants:
-        return "暂无调用记录"
+        return "No recorded calls"
     sizes = [max(3, cell_width(actor) + 2) for actor in participants]
     total = sum(size + 2 for size in sizes) + (len(sizes) - 1) * 3
     if total > width:

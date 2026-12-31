@@ -49,6 +49,11 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(payload["status"], "invalid_configuration")
 
+    def test_logs_requires_persistence(self):
+        code, payload = self.capture("--logs", "missing-session")
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["error"]["code"], "state_dir_required")
+
 
 if __name__ == "__main__":
     unittest.main()

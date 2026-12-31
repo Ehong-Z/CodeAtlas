@@ -55,7 +55,7 @@ def _validate_deadline(deadline):
     if deadline is None:
         return
     if type(deadline) not in (int, float) or not math.isfinite(deadline):
-        raise ValueError("deadline 必须是单调时钟时间戳。")
+        raise ValueError("deadline must be a monotonic timestamp.")
 
 
 def _abort_status(cancelled, deadline):
@@ -71,7 +71,7 @@ def _abort_result(status, *, path=None, entries=None, matches=None, files_scanne
         "status": status,
         "error": {
             "code": status,
-            "message": "操作已取消。" if status == "cancelled" else "操作超过时间预算。",
+            "message": "Operation cancelled." if status == "cancelled" else "Operation time budget exceeded.",
         },
     }
     if path is not None:
@@ -91,7 +91,7 @@ def _relative_child(root, child):
     try:
         return child.relative_to(root)
     except ValueError:
-        raise PathPolicyError("path_outside_workspace", "目标路径必须位于工作区内。") from None
+        raise PathPolicyError("path_outside_workspace", "Target paths must be within the workspace.") from None
 
 
 def _entry_kind(entry):
@@ -115,7 +115,7 @@ def list_files(
 ):
     try:
         if type(max_entries) is not int or not 1 <= max_entries <= MAX_MAX_ENTRIES:
-            raise ValueError(f"max_entries 必须是 1 到 {MAX_MAX_ENTRIES}。")
+            raise ValueError(f"max_entries must be from 1 to {MAX_MAX_ENTRIES}.")
         _validate_deadline(deadline)
         root = resolve_workspace_root(workspace_root)
         target = resolve_workspace_path(root, path, expect="directory")
@@ -227,11 +227,11 @@ def read_file(
 ):
     try:
         if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_MAX_BYTES:
-            raise ValueError(f"max_bytes 必须是 1 到 {MAX_MAX_BYTES}。")
+            raise ValueError(f"max_bytes must be from 1 to {MAX_MAX_BYTES}.")
         if type(start_line) is not int or start_line < 1:
-            raise ValueError("start_line 必须是正整数。")
+            raise ValueError("start_line must be a positive integer.")
         if type(max_lines) is not int or not 1 <= max_lines <= MAX_MAX_LINES:
-            raise ValueError(f"max_lines 必须是 1 到 {MAX_MAX_LINES}。")
+            raise ValueError(f"max_lines must be from 1 to {MAX_MAX_LINES}.")
         _validate_deadline(deadline)
         root = resolve_workspace_root(workspace_root)
         target = resolve_workspace_path(root, path, expect="file")
@@ -248,7 +248,7 @@ def read_file(
                 "status": "denied",
                 "path": display_path,
                 "size_bytes": evidence["size_bytes"],
-                "error": {"code": "binary_file", "message": "二进制文件默认拒绝读取。"},
+                "error": {"code": "binary_file", "message": "Reading binary files is denied by default."},
             }
 
         all_lines = evidence["text"].splitlines()

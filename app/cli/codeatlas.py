@@ -27,6 +27,7 @@ from app.agent.skills import skills_command
 from app.models.redaction import redact_value, redaction_secrets
 from app.cli.model_settings import ModelSettingsSession
 from app.core.model_settings import same_model_identity
+from app.core.recovery_budget import recovery_budget_for
 from app.tools.registry import ReadOnlyToolRegistry
 from app.tools.controlled import ControlledToolRegistry
 from app.tools.chat import ChatToolRegistry
@@ -56,51 +57,55 @@ def build_parser(*, contract_errors=False):
     from app.core.version import build_info
 
     parser_type = ContractArgumentParser if contract_errors else argparse.ArgumentParser
-    parser = parser_type(prog="codeatlas", description="CodeAtlas 本地编码 Agent", allow_abbrev=False)
+    parser = parser_type(prog="codeatlas", description="CodeAtlas local coding agent", allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"CodeAtlas {build_info()['version']}")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="检查本地运行环境和执行配置")
-    mode.add_argument("--chat", action="store_true", help="启动持续对话；写入和隔离测试必须逐项审批")
-    mode.add_argument("--tui", action="store_true", help="启动全屏终端界面；需要三路终端")
-    mode.add_argument("--list", dest="list_path", metavar="PATH", help="列出工作区文件")
-    mode.add_argument("--read", dest="read_path", metavar="PATH", help="读取 UTF-8 文本文件")
-    mode.add_argument("--search", dest="search_query", metavar="TEXT", help="搜索工作区文本")
-    mode.add_argument("--git-status", action="store_true", help="观察工作区 Git 状态")
-    mode.add_argument("--git-diff", action="store_true", help="观察受限的暂存区与工作树 Diff")
-    mode.add_argument("--rules", dest="rules_path", metavar="PATH", help="加载作用域内 AGENTS.md")
-    mode.add_argument("--backend-check", action="store_true", help="检查强制隔离后端，不执行仓库代码")
-    mode.add_argument("--run-tests", nargs="+", metavar="PATH", help="预览所选路径的隔离测试；执行需要本地交互确认")
-    mode.add_argument("--patch", dest="patch_file", metavar="JSON_FILE", help="读取结构化补丁文件，预览并交互审批后修改已有文件")
-    mode.add_argument("--inspect", dest="inspect_session", metavar="SESSION_ID", help="只读检查持久化会话证据")
-    mode.add_argument("--sessions", action="store_true", help="列出当前工作区的持久化会话")
-    mode.add_argument("--memory", metavar="COMMAND", help="管理长期记忆：/memory、/remember 内容、/forget #编号或完整内容；-global 后缀用于通用记忆")
-    mode.add_argument("--resume", dest="resume_session", metavar="SESSION_ID", help="恢复并核对持久化会话，不重放副作用")
-    mode.add_argument("--reconcile", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="核对未知操作，不重放副作用")
-    mode.add_argument("--cleanup-container", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="预览已登记的遗留容器；清理需要精确确认")
-    parser.add_argument("--confirm-cleanup", metavar="TOKEN", help="确认清理预览所绑定的容器；不重新执行原操作")
-    parser.add_argument("--verify-paths", nargs="+", metavar="PATH", help="补丁应用后另行审批并隔离测试所选路径")
-    parser.add_argument("--workspace", help="目标工作区目录，默认当前目录")
-    parser.add_argument("--config", metavar="TOML_FILE", help="用户 TOML 配置文件")
-    parser.add_argument("--state-dir", metavar="PATH", help="工作区外的可选 SQLite 状态目录")
-    parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=None, help="使用按工作区隔离的默认状态目录；--no-persist 使用内存")
-    parser.add_argument("--model-endpoint", help="模型端点配置，不自动启用真实请求")
-    parser.add_argument("--configure-model", action="store_true", help="在交互终端配置模型与系统凭据，然后开始聊天")
-    parser.add_argument("--model-protocol", choices=sorted(MODEL_PROTOCOLS), help="模型 API 协议，默认 openai_chat")
-    parser.add_argument("--model-name", help="模型名称")
-    parser.add_argument("--model-reasoning-effort", choices=sorted(MODEL_REASONING_EFFORTS), help="可选模型推理强度，省略时使用服务端默认值")
-    parser.add_argument("--model-timeout-seconds", type=float, help="模型请求超时预算")
-    parser.add_argument("--max-model-turns", type=int, help="模型轮数预算")
-    parser.add_argument("--max-tool-calls", type=int, help="工具调用预算")
-    parser.add_argument("--max-output-chars", type=int, help="输出字符预算")
-    parser.add_argument("--sandbox-image-id", help="可信本地 Docker 镜像完整 ID")
-    parser.add_argument("--execution-mode", choices=("disabled", "local", "docker"), help="本机执行需逐条审批；默认禁用或沿用 Docker 配置")
-    parser.add_argument("--powershell-executable", help="可信 PowerShell 7 的绝对路径")
-    parser.add_argument("--docker-executable", help="工作区外的可信 Docker 启动器绝对路径")
-    parser.add_argument("--non-interactive", action="store_true", help="强制只预览，不提示或批准副作用")
-    parser.add_argument("--path", help="搜索命令的相对目标路径，默认 .")
-    parser.add_argument("--test-start", help="快照内的测试发现目录，默认 tests")
-    parser.add_argument("--test-pattern", help="测试文件名模式，默认 test*.py")
-    parser.add_argument("--prompt", dest="chat_prompt", help="非交互聊天模式使用的一次性提示")
+    mode.add_argument("--check", action="store_true", help="Inspect local environment and execution configuration")
+    mode.add_argument("--chat", action="store_true", help="Start chat; writes and isolated tests require per-operation approval")
+    mode.add_argument("--tui", action="store_true", help="Start TUI; stdin, stdout and stderr must be terminals")
+    mode.add_argument("--list", dest="list_path", metavar="PATH", help="List workspace files")
+    mode.add_argument("--read", dest="read_path", metavar="PATH", help="Read a UTF-8 text file")
+    mode.add_argument("--search", dest="search_query", metavar="TEXT", help="Search workspace text")
+    mode.add_argument("--git-status", action="store_true", help="Inspect workspace Git status")
+    mode.add_argument("--git-diff", action="store_true", help="Inspect filtered staged and working tree diffs")
+    mode.add_argument("--rules", dest="rules_path", metavar="PATH", help="Load scoped AGENTS.md rules")
+    mode.add_argument("--backend-check", action="store_true", help="Probe isolation backend without executing repository code")
+    mode.add_argument("--run-tests", nargs="+", metavar="PATH", help="Preview isolated tests; execution requires local interactive approval")
+    mode.add_argument("--patch", dest="patch_file", metavar="JSON_FILE", help="Preview a structured patch; applying requires interactive approval")
+    mode.add_argument("--inspect", dest="inspect_session", metavar="SESSION_ID", help="Inspect persisted session evidence without resuming")
+    mode.add_argument("--logs", dest="logs_session", metavar="SESSION_ID", help="Read persisted execution logs")
+    mode.add_argument("--sessions", action="store_true", help="List persisted workspace sessions")
+    mode.add_argument("--memory", metavar="COMMAND", help="Memory: /memory, /remember text, /forget #id or full text; -global selects global memory")
+    mode.add_argument("--resume", dest="resume_session", metavar="SESSION_ID", help="Verify and resume a session without replaying side effects")
+    mode.add_argument("--reconcile", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="Reconcile unknown operations without replay")
+    mode.add_argument("--cleanup-container", nargs=2, metavar=("SESSION_ID", "OPERATION_ID"), help="Preview registered leftover containers; cleanup requires exact confirmation")
+    parser.add_argument("--confirm-cleanup", metavar="TOKEN", help="Confirm cleanup for the exact previewed container; no operation replay")
+    parser.add_argument("--verify-paths", nargs="+", metavar="PATH", help="After patch approval, separately approve isolated tests for selected paths")
+    parser.add_argument("--workspace", help="Workspace directory (default: current directory)")
+    parser.add_argument("--config", metavar="TOML_FILE", help="User TOML configuration file")
+    parser.add_argument("--state-dir", metavar="PATH", help="Optional SQLite state directory outside workspace")
+    parser.add_argument("--recovery-budget-file", metavar="JSON_FILE", help="Shared recovery cost ledger outside workspace; retain original and unknown reservations")
+    parser.add_argument("--persist", action=argparse.BooleanOptionalAction, default=None, help="Use workspace-specific storage; --no-persist uses memory")
+    parser.add_argument("--model-endpoint", help="Model endpoint; configuration does not initiate requests")
+    parser.add_argument("--configure-model", action="store_true", help="Configure model and system credentials interactively, then start chat")
+    parser.add_argument("--model-protocol", choices=sorted(MODEL_PROTOCOLS), help="Model API protocol (default: openai_chat)")
+    parser.add_argument("--model-name", help="Model name")
+    parser.add_argument("--model-reasoning-effort", choices=sorted(MODEL_REASONING_EFFORTS), help="Optional reasoning effort (default: server setting)")
+    parser.add_argument("--model-timeout-seconds", type=float, help="Model request timeout budget")
+    parser.add_argument("--max-model-turns", type=int, help="Model call budget")
+    parser.add_argument("--max-tool-calls", type=int, help="Tool call budget")
+    parser.add_argument("--max-output-chars", type=int, help="Output character budget")
+    parser.add_argument("--sandbox-image-id", help="Full trusted local Docker image ID")
+    parser.add_argument("--execution-mode", choices=("disabled", "local", "docker"), help="Local commands require individual approval; default disabled or existing Docker configuration")
+    parser.add_argument("--powershell-executable", help="Absolute path to trusted PowerShell 7")
+    parser.add_argument("--docker-executable", help="Absolute path to trusted Docker launcher outside workspace")
+    parser.add_argument("--non-interactive", action="store_true", help="Preview only; never prompt for or approve side effects")
+    parser.add_argument("--path", help="Relative search path (default: .)")
+    parser.add_argument("--test-start", help="Test discovery directory in snapshot (default: tests)")
+    parser.add_argument("--test-pattern", help="Test file pattern (default: test*.py)")
+    parser.add_argument("--log-type", help="Filter log event type")
+    parser.add_argument("--log-limit", type=int, default=100, help="Log result limit (default: 100)")
+    parser.add_argument("--prompt", dest="chat_prompt", help="One-shot prompt for noninteractive chat")
     return parser
 
 
@@ -116,7 +121,7 @@ def build_chat_model(config, *, api_key=None):
         from app.models.model_factory import model_adapter_type
         adapter = model_adapter_type(config.model_protocol)
     if adapter is None:
-        raise ValueError("模型适配器尚未安装。")
+        raise ValueError("Model adapter not installed.")
     return adapter(config.model_endpoint, config.model_name, timeout_seconds=config.model_timeout_seconds, reasoning_effort=config.model_reasoning_effort, api_key=api_key)
 
 
@@ -153,7 +158,7 @@ def _chat_command(args, workspace, config, *, backend=None, store=None, session_
         if isinstance(prompt, str) and prompt.strip():
             prompts = [prompt.strip()]
         else:
-            emit({"status": "error", "error": {"code": "invalid_arguments", "message": "非交互聊天需要 --prompt 或标准输入。"}}, command="chat", cli_exit_code=2)
+            emit({"status": "error", "error": {"code": "invalid_arguments", "message": "Noninteractive chat requires --prompt or stdin."}}, command="chat", cli_exit_code=2)
             return 2
     try:
         conversation = ChatConversation(store=store, workspace=workspace, session_id=session_id)
@@ -175,8 +180,12 @@ def _chat_command(args, workspace, config, *, backend=None, store=None, session_
         on_event=on_event,
         approval_handler=lambda preview: local_approval(preview, command="chat", non_interactive=not interactive),
         memory=MemoryStore(workspace),
+        plan_state=conversation.plan,
+        task_batch=conversation.task_batch,
+        on_task_change=conversation.save_task_batch,
     )
     runner.restore_history(conversation.messages)
+    runner.on_plan_change = lambda: conversation.save(messages=runner.messages, turns=conversation.turns)
     status = "incomplete"
     turns = conversation.turns
     turn = None
@@ -209,19 +218,37 @@ def _chat_command(args, workspace, config, *, backend=None, store=None, session_
                         runner.model = settings.build_model()
                         runner.spec = AgentSpec.from_config(config)
                     continue
-                if command.startswith("/") and command != "/skill":
-                    print("未知命令；可使用 /settings 或 /reasoning。", file=sys.stderr)
+                if command.startswith("/") and command not in {"/skill", "/plan", "/tasks"}:
+                    print("Unknown command; use /tasks, /plan, /settings or /reasoning.", file=sys.stderr)
                     continue
             else:
                 prompt = prompts.pop(0)
+            if prompt.strip().split(maxsplit=1)[0] == "/tasks":
+                from app.agent.task_commands import TaskCommands
+                turn = TaskCommands(runner, conversation, config=config,
+                    backend=backend if backend is not None else UnavailableBackend(),
+                    model_factory=settings.build_model,
+                    recovery_budget=recovery_budget_for(config, conversation),
+                    approve=lambda preview: local_approval(preview, command="chat", non_interactive=not interactive),
+                    on_state=lambda state: on_event({"type": "task_batch_changed", "batch": state})).handle(prompt)
+                turns += 1
+                status = turn.status
+                conversation.save(messages=runner.messages, turns=turns, status=status)
+                emit(redact_value({"status": status, "answer": turn.answer, "error_code": turn.error_code,
+                                   "turn": turns}), command="chat",
+                     session_id=conversation.session_id, event_type="chat_turn")
+                if not interactive:
+                    break
+                continue
             conversation.save(messages=runner.messages, turns=turns)
             gate = create_chat_gate(workspace, backend if backend is not None else UnavailableBackend(),
                                     actor="local-cli-user", run_id=str(uuid4()), store=store)
             try:
+                conversation.restore_execution_evidence(gate)
                 conversation.link_operation_session(gate.approvals.session_id)
                 from app.tools.artifacts import ArtifactStore
                 with ArtifactStore(workspace, gate.policy.context.run_id) as artifacts:
-                    runner.tool_registry = ChatToolRegistry(gate, max_output_chars=config.max_output_chars, artifact_store=artifacts)
+                    runner.tool_registry = ChatToolRegistry(gate, max_output_chars=config.max_output_chars, artifact_store=artifacts, enabled_tools=config.enabled_tools)
                     turn = runner.ask(prompt)
             finally:
                 gate.close()
@@ -233,7 +260,7 @@ def _chat_command(args, workspace, config, *, backend=None, store=None, session_
                 break
     except (EOFError, KeyboardInterrupt):
         status = "cancelled"
-    code = APPROVAL_EXIT_CODE if status == "awaiting_approval" else 0 if status == "completed" or (status in {"incomplete", "truncated"} and (turn is None or turn.completion_report is None)) else 1
+    code = APPROVAL_EXIT_CODE if status == "awaiting_approval" else 1 if turn is not None and turn.error_code in {"invalid_tasks", "tasks_not_completed"} else 0 if status == "completed" or (status in {"incomplete", "truncated"} and (turn is None or turn.completion_report is None)) else 1
     payload = {"status": status, "turns": turns}
     if turn is not None and turn.error_code:
         payload["error"] = {"code": turn.error_code}
@@ -262,12 +289,12 @@ def local_approval(preview, *, command="patch", non_interactive=False):
     if non_interactive or not _stream_is_tty(sys.stdin) or not _stream_is_tty(sys.stdout) or not _stream_is_tty(sys.stderr):
         return None
     operation_id = preview["operation"]["operation_id"]
-    print(f"批准以上操作请输入 approve {operation_id}；其他输入拒绝：", file=sys.stderr, flush=True)
+    print(f"To approve this operation type approve {operation_id}; any other input denies: ", file=sys.stderr, flush=True)
     return input("") == f"approve {operation_id}"
 
 
 def persistence_error(gate=None):
-    result: dict[str, object] = {"status": "error", "error": {"code": "persistence_error", "message": "持久化状态失败，操作已停止。"}}
+    result: dict[str, object] = {"status": "error", "error": {"code": "persistence_error", "message": "State persistence failed; operation stopped."}}
     if gate is not None:
         result["status"] = "unknown"
         result["requires_reconciliation"] = True
@@ -302,7 +329,7 @@ def patch_command(args, workspace, backend, store=None):
         with Path(args.patch_file).open("rb") as stream:
             payload = stream.read(16001)
         if len(payload) > 16000:
-            raise ValueError("CLI补丁JSON超过16000字节。")
+            raise ValueError("CLI patch JSON exceeds 16000 bytes.")
         arguments = decode_arguments(payload.decode("utf-8"))
         proposal = gate.propose_patch(arguments)
         if proposal["status"] != "awaiting_approval":
@@ -332,7 +359,7 @@ def patch_command(args, workspace, backend, store=None):
                     run_status = "backend_unavailable"
                 elif isinstance(result.get("error"), dict) and result["error"].get("code") in {"timeout", "output_limit", "operation_budget_exhausted", "output_budget_exhausted", "tool_budget_exhausted", "repair_budget_exhausted", "patch_budget_exhausted", "diff_budget_exhausted", "file_limit", "byte_limit", "scan_limit", "depth_limit", "manifest_limit"}:
                     run_status = "budget_exhausted"
-        report = build_completion_report("应用并验证受控补丁", gate, run_status=run_status)
+        report = build_completion_report("Apply and verify a controlled patch", gate, run_status=run_status)
         return finish_gate_command(gate, report, 0 if report["is_complete"] else 1, command="patch")
     except PersistenceError:
         return persistence_error()
@@ -364,7 +391,7 @@ def run_tests_command(args, workspace, backend, store=None):
         gate.preview(operation_id, emit=display)
         if args.non_interactive or not _stream_is_tty(sys.stdin) or not _stream_is_tty(sys.stdout) or not _stream_is_tty(sys.stderr):
             return finish_gate_command(gate, {"status": "awaiting_approval", "operation_id": operation_id, "error": {"code": "interactive_confirmation_required"}}, APPROVAL_EXIT_CODE, command="run_tests")
-        print(f"执行以上隔离测试请输入 approve {operation_id}；其他输入拒绝：", file=sys.stderr, flush=True)
+        print(f"To run these isolated tests type approve {operation_id}; any other input denies: ", file=sys.stderr, flush=True)
         answer = input("")
         if answer != f"approve {operation_id}":
             gate.deny(operation_id)
@@ -390,7 +417,7 @@ def run_tests_command(args, workspace, backend, store=None):
 
 def cleanup_container_command(args, backend, store):
     if store is None:
-        emit({"status": "error", "error": {"code": "state_dir_required", "message": "容器清理需要原操作的 --persist、--state-dir 或配置的状态目录。"}}, command="cleanup_container", cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "state_dir_required", "message": "Container cleanup requires original --persist, --state-dir or configured state directory."}}, command="cleanup_container", cli_exit_code=2)
         return 2
     session_id, operation_id = args.cleanup_container
     manager = RecoveryManager(store)
@@ -411,8 +438,10 @@ def cleanup_container_command(args, backend, store):
 def recovery_command(args, store):
     if store is None:
         command = "inspect" if args.inspect_session is not None else "resume" if args.resume_session is not None else "reconcile"
-        emit({"status": "error", "error": {"code": "state_dir_required", "message": "恢复命令需要 --persist、--state-dir 或配置的状态目录。"}}, command=command, cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "state_dir_required", "message": "Resume requires --persist, --state-dir or configured state directory."}}, command=command, cli_exit_code=2)
         return 2
+
+
     manager = RecoveryManager(store)
     try:
         if args.inspect_session is not None:
@@ -456,11 +485,29 @@ def recovery_command(args, store):
         return 2
 
 
+def logs_command(args, store):
+    """Read bounded, already-redacted audit events without resuming work."""
+    if store is None:
+        emit({"status": "error", "error": {"code": "state_dir_required", "message": "Logs require --persist, --state-dir or configured state directory."}}, command="logs", cli_exit_code=2)
+        return 2
+    try:
+        if type(args.log_limit) is not int or not 1 <= args.log_limit <= 1000:
+            raise ValueError("Log limit must be between 1 and 1000.")
+        result = store.read_events(args.logs_session, limit=args.log_limit, event_type=args.log_type)
+        emit({"status": "ok", "session_id": args.logs_session, **result}, command="logs", cli_exit_code=0)
+        return 0
+    except (PersistenceError, ValueError, OSError) as error:
+        emit({"status": "error", "error": {"code": "logs_unavailable", "message": str(error)}}, command="logs", cli_exit_code=2)
+        return 2
+
+
 def command_name(args):
     if getattr(args, "memory", None) is not None:
         return "memory"
     if getattr(args, "inspect_session", None) is not None:
         return "inspect"
+    if getattr(args, "logs_session", None) is not None:
+        return "logs"
     if getattr(args, "resume_session", None) is not None:
         return "resume"
     if getattr(args, "reconcile", None) is not None:
@@ -488,7 +535,7 @@ def main(argv=None):
             emit({"status": "cancelled", "error": {"code": "cancelled"}}, command=output.command)
             code = 1
         except Exception:
-            emit({"status": "error", "error": {"code": "cli_error", "message": "CLI 失败，请核对会话证据。"}}, command=output.command)
+            emit({"status": "error", "error": {"code": "cli_error", "message": "CLI failed; inspect session evidence."}}, command=output.command)
             code = 1
         output.finish(code)
         return code
@@ -502,12 +549,12 @@ def _main(argv, output):
     try:
         args = parser.parse_args(raw_argv)
     except CliArgumentError:
-        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "命令行参数无效。"}}, command="parse", cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "Invalid command-line arguments."}}, command="parse", cli_exit_code=2)
         return 2
     except SystemExit as error:
         if error.code == 0:
             raise
-        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "命令行参数无效。"}}, command="parse", cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "Invalid command-line arguments."}}, command="parse", cli_exit_code=2)
         return 2
     if args.non_interactive:
         output.renderer.is_tty = False
@@ -515,20 +562,20 @@ def _main(argv, output):
     terminal = all(_stream_is_tty(stream) for stream in (sys.stdin, sys.stdout, sys.stderr))
     args.use_tui = args.tui or (selected_command == "check" and not args.check and not args.non_interactive and terminal)
     if args.configure_model and (not terminal or args.non_interactive):
-        emit({"status": "error", "error": {"code": "settings_requires_tty", "message": "模型配置需要交互终端，管道和JSONL模式不会提示或保存密钥。"}}, command="chat", cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "settings_requires_tty", "message": "Model configuration requires an interactive terminal; pipes and JSONL never prompt for or save keys."}}, command="chat", cli_exit_code=2)
         return 2
     if args.use_tui:
         output.command = "chat"
         output.renderer.is_tty = False
         if not terminal or args.non_interactive:
-            emit({"status": "error", "error": {"code": "tui_requires_tty", "message": "TUI 需要 stdin、stdout 和 stderr 均连接终端；管道请使用 --chat --prompt。"}}, command="chat", cli_exit_code=2)
+            emit({"status": "error", "error": {"code": "tui_requires_tty", "message": "TUI requires stdin, stdout and stderr terminals; use --chat --prompt for pipes."}}, command="chat", cli_exit_code=2)
             return 2
         output.tui = True
     else:
         output.command = selected_command
-    invalid_modifier = (args.configure_model and not (args.chat or args.use_tui or args.resume_session is not None)) or (args.verify_paths is not None and args.patch_file is None) or (args.path is not None and args.search_query is None and args.path != ".") or ((args.test_start is not None or args.test_pattern is not None) and args.run_tests is None and args.verify_paths is None) or (args.chat_prompt is not None and not args.chat and args.resume_session is None) or (args.confirm_cleanup is not None and args.cleanup_container is None)
+    invalid_modifier = (args.configure_model and not (args.chat or args.use_tui or args.resume_session is not None)) or (args.verify_paths is not None and args.patch_file is None) or (args.path is not None and args.search_query is None and args.path != ".") or ((args.test_start is not None or args.test_pattern is not None) and args.run_tests is None and args.verify_paths is None) or ((args.log_type is not None or args.log_limit != 100) and args.logs_session is None) or (args.chat_prompt is not None and not args.chat and args.resume_session is None) or (args.confirm_cleanup is not None and args.cleanup_container is None)
     if invalid_modifier:
-        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "命令附加参数不适用于当前操作。"}}, command=output.command, cli_exit_code=2)
+        emit({"status": "error", "error": {"code": "invalid_arguments", "message": "Extra arguments do not apply to this operation."}}, command=output.command, cli_exit_code=2)
         return 2
     args.path = "." if args.path is None else args.path
     args.test_start = "tests" if args.test_start is None else args.test_start
@@ -539,7 +586,7 @@ def _main(argv, output):
             for label, value in (("workspace", args.workspace), ("config", args.config), ("state_dir", args.state_dir))
             if value is not None
         })
-        overrides = {name: getattr(args, name) for name in ("workspace", "state_dir", "persist", "model_endpoint", "model_protocol", "model_name", "model_reasoning_effort", "model_timeout_seconds", "max_model_turns", "max_tool_calls", "max_output_chars", "sandbox_image_id", "docker_executable", "execution_mode", "powershell_executable")}
+        overrides = {name: getattr(args, name) for name in ("workspace", "state_dir", "persist", "model_endpoint", "model_protocol", "model_name", "model_reasoning_effort", "model_timeout_seconds", "max_model_turns", "max_tool_calls", "max_output_chars", "sandbox_image_id", "docker_executable", "execution_mode", "powershell_executable", "recovery_budget_file")}
         settings = load_cli_settings(overrides, config_path=args.config, default_persist=args.use_tui)
         workspace = settings.workspace
         config = settings.config
@@ -564,7 +611,7 @@ def _main(argv, output):
     persistence_failed = False
     try:
         selected_command = command_name(args)
-        observer = selected_command in {"check", "inspect", "sessions"} and not args.use_tui
+        observer = selected_command in {"check", "inspect", "logs", "sessions"} and not args.use_tui
         if args.state_dir is not None:
             validate_state_directory(args.state_dir, workspace=workspace)
         if not observer and (settings.persistence_enabled or args.use_tui or selected_command in {"chat", "patch", "run_tests", "resume", "reconcile", "backend_check", "cleanup_container"}):
@@ -590,7 +637,7 @@ def _main(argv, output):
             payload = dict(output.pending[0])
             if payload.get("status") not in {"unknown", "conflict"}:
                 payload["status"] = "error"
-            payload["error"] = {"code": "persistence_error", "message": "会话保存或关闭失败，请核对已记录的操作结果。"}
+            payload["error"] = {"code": "persistence_error", "message": "Session save or close failed; inspect recorded operation outcomes."}
             emit(payload, command="chat", cli_exit_code=2)
             return 2
         return persistence_error()
@@ -601,7 +648,7 @@ def run_command(args, workspace, config, backend, *, store=None):
     if args.memory is not None:
         result = memory_command(workspace, args.memory)
         if result is None:
-            raise ValueError("未知记忆命令。")
+            raise ValueError("Unknown memory command.")
         emit({"status": "ok", "answer": result}, command="memory", cli_exit_code=0)
         return 0
     if getattr(args, "use_tui", False):
@@ -612,7 +659,7 @@ def run_command(args, workspace, config, backend, *, store=None):
         return code
     if args.sessions:
         if store is None:
-            emit({"status": "error", "error": {"code": "state_dir_required", "message": "会话列表需要 --persist 或 --state-dir。"}}, command="sessions", cli_exit_code=2)
+            emit({"status": "error", "error": {"code": "state_dir_required", "message": "Session list requires --persist or --state-dir."}}, command="sessions", cli_exit_code=2)
             return 2
         emit({"status": "ok", "sessions": store.list_sessions()}, command="sessions", cli_exit_code=0)
         return 0
@@ -625,8 +672,10 @@ def run_command(args, workspace, config, backend, *, store=None):
         if "conversation" in records["session"]:
             return chat_command(args, workspace, config, backend=backend, store=store, session_id=args.resume_session)
         if args.chat_prompt is not None:
-            emit({"status": "error", "error": {"code": "invalid_arguments", "message": "只有聊天会话支持 --resume 与 --prompt。"}}, command="resume", cli_exit_code=2)
+            emit({"status": "error", "error": {"code": "invalid_arguments", "message": "Only chat sessions support --resume with --prompt."}}, command="resume", cli_exit_code=2)
             return 2
+    if args.logs_session is not None:
+        return logs_command(args, store)
     if args.inspect_session is not None or args.resume_session is not None or args.reconcile is not None:
         return recovery_command(args, store)
     if args.backend_check:

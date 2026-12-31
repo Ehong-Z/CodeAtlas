@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 from app.execution.backend import ExecutionBackend, current_execution_context
-from app.execution.process import run_bounded_process
+from app.execution.process import ProcessResult, run_bounded_process
 from app.core.storage_budget import temporary_write
 
 
@@ -206,37 +206,46 @@ class DockerBackend(ExecutionBackend):
 
     def __post_init__(self):
         if not isinstance(self.image, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", self.image) is None:
-            raise ValueError("执行镜像必须是预先安装并信任的本地 sha256 镜像ID。")
+            raise ValueError("The execution image must be a preinstalled, trusted local sha256 image ID.")
         if type(self.timeout_seconds) is not int or not 1 <= self.timeout_seconds <= 120:
-            raise ValueError("执行超时必须在1到120秒。")
+            raise ValueError("Execution timeout must be from 1 to 120 seconds.")
         if type(self.max_output_bytes) is not int or not 1 <= self.max_output_bytes <= 65536:
-            raise ValueError("执行输出预算必须在1到65536字节。")
+            raise ValueError("Execution output budget must be from 1 to 65536 bytes.")
         resolved = self.executable
         if resolved is None:
             candidates = [Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Docker" / "Docker" / "resources" / "bin" / "docker.exe"] if os.name == "nt" else [Path("/usr/bin/docker"), Path("/usr/local/bin/docker")]
             resolved = next((str(candidate) for candidate in candidates if candidate.is_file()), None)
         if resolved is not None and (not os.path.isabs(resolved) or not os.path.isfile(resolved)):
-            raise ValueError("Docker可执行文件必须是可信的现存绝对路径。")
+            raise ValueError("The Docker executable must be a trusted, existing absolute path.")
         if resolved is not None and os.name == "nt" and Path(resolved).suffix.casefold() != ".exe":
-            raise ValueError("Windows Docker启动器必须是可信EXE。")
+            raise ValueError("The Windows Docker launcher must be a trusted EXE.")
         if resolved is not None:
             resolved = str(Path(resolved).resolve(strict=True))
         object.__setattr__(self, "executable", resolved)
 
     def validate_workspace(self, workspace):
         if self.executable is not None and Path(self.executable).is_relative_to(Path(workspace).resolve(strict=True)):
-            raise ValueError("Docker启动器不能位于不受信任的工作区。")
+            raise ValueError("The Docker launcher must be outside the untrusted workspace.")
 
     def identity(self):
         return {"name": "docker-linux-v1", "image": self.image, "executable": self.executable, "network": "none", "host_mounts": False, "memory_bytes": 256 * 1024 * 1024, "pids": 64, "cpus": 1, "timeout_seconds": self.timeout_seconds, "max_output_bytes": self.max_output_bytes}
 
+    def capabilities(self):
+        return {"execution": self.executable is not None, "isolation": True, "network": "none", "host_mounts": False,
+                "resource_limits": {"cpu": 1, "memory_mb": 256, "pids": 64, "timeout_seconds": self.timeout_seconds,
+                                    "output_bytes": self.max_output_bytes}, "credentials_injected": False,
+                "fallback_allowed": False}
+
     @staticmethod
     def _unavailable(code):
-        return {"status": "unavailable", "execution_enabled": False, "error": {"code": code, "message": "隔离后端未通过检查，禁止退回宿主执行。"}}
+        return {"status": "unavailable", "execution_enabled": False, "error": {"code": code, "message": "The isolation backend failed its checks; fallback to host execution is forbidden."}}
 
     def _command(self, config_directory, *arguments):
-        host = "npipe:////./pipe/docker_engine" if os.name == "nt" else "unix:///var/run/docker.sock"
+        host = "npipe:////./pipe/docker_engine" if os.name == "nt" or self._windows_interop() else "unix:///var/run/docker.sock"
         return [self.executable, "--config", config_directory, "--host", host, *arguments]
+
+    def _windows_interop(self):
+        return os.name != "nt" and self.executable is not None and Path(self.executable).suffix.casefold() == ".exe"
 
     @staticmethod
     def _environment():
@@ -246,6 +255,20 @@ class DockerBackend(ExecutionBackend):
         metrics = _DOCKER_METRICS.get()
         if metrics is not None:
             metrics["docker_commands"] += 1
+        if self._windows_interop():
+            converted = run_bounded_process(
+                ["/usr/bin/wslpath", "-w", str(Path(config_directory).resolve(strict=True))],
+                environment=self._environment(), timeout_seconds=5, max_output_bytes=4096,
+                cancelled=options.get("cancelled"), deadline=options.get("deadline"),
+            )
+            if converted.reason is not None or converted.returncode != 0:
+                return converted
+            try:
+                config_directory = converted.output.decode("utf-8").rstrip("\r\n")
+            except UnicodeDecodeError:
+                return ProcessResult(1, b"Invalid WSL configuration path.")
+            if not config_directory or "\n" in config_directory or "\r" in config_directory or not (config_directory.startswith("\\\\") or re.match(r"^[A-Za-z]:\\", config_directory)):
+                return ProcessResult(1, b"Invalid WSL configuration path.")
         return run_bounded_process(self._command(config_directory, *arguments), environment=self._environment(), **options)
 
     def _check(self, config_directory, *, cancelled=None, deadline=None, runtime=True):
@@ -314,7 +337,7 @@ class DockerBackend(ExecutionBackend):
         }
         resource = {"kind": "docker_container", "name": name, "container_id": None, "image": self.image, "labels": labels}
         if not self._resource_valid(resource):
-            raise ValueError("Docker资源归属无效。")
+            raise ValueError("Invalid Docker resource ownership.")
         return resource
 
     @staticmethod

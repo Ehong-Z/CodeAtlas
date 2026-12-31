@@ -27,46 +27,46 @@ class PatchError(ValueError):
 
 def check_abort(cancelled, deadline):
     if cancelled is not None and cancelled():
-        raise PatchError("cancelled", "补丁操作已取消。")
+        raise PatchError("cancelled", "Patch operation cancelled.")
     if deadline is not None and time.monotonic() >= deadline:
-        raise PatchError("timeout", "补丁操作超过时间预算。")
+        raise PatchError("timeout", "Patch operation time budget exceeded.")
 
 
 def normalize_patch(workspace, arguments):
     if not isinstance(arguments, dict) or set(arguments) != {"changes"}:
-        raise PatchError("invalid_patch", "补丁必须仅包含 changes。")
+        raise PatchError("invalid_patch", "A patch must contain only changes.")
     changes = arguments["changes"]
     if not isinstance(changes, list) or not 1 <= len(changes) <= MAX_PATCH_FILES:
-        raise PatchError("invalid_patch", "补丁需要1到16个已有文件修改。")
+        raise PatchError("invalid_patch", "A patch requires changes to 1-16 existing files.")
     root = resolve_workspace_root(workspace)
     normalized = []
     seen = set()
     total = 0
     for change in changes:
         if not isinstance(change, dict) or set(change) != {"path", "base_sha256", "content"}:
-            raise PatchError("invalid_patch", "每项修改必须提供 path、base_sha256 和完整 content。")
+            raise PatchError("invalid_patch", "Each change must provide path, base_sha256, and complete content.")
         if not isinstance(change["path"], str) or not change["path"].strip():
-            raise PatchError("invalid_patch", "补丁路径必须是非空相对路径。")
+            raise PatchError("invalid_patch", "Patch paths must be nonempty relative paths.")
         target = resolve_workspace_path(root, change["path"], expect="file")
         relative = target.relative_to(root).as_posix()
         if any(part.casefold() in SKIPPED_DIRECTORY_NAMES | {".document-backups", ".migration-backups"} for part in Path(relative).parts):
-            raise PatchError("internal_path", "内部缓存和运行记录不能修改。")
+            raise PatchError("internal_path", "Internal caches and run records cannot be modified.")
         key = os.path.normcase(relative)
         if key in seen:
-            raise PatchError("duplicate_path", "一个补丁不能重复修改同一文件。")
+            raise PatchError("duplicate_path", "A patch cannot modify the same file more than once.")
         seen.add(key)
         fingerprint = change["base_sha256"]
         content = change["content"]
         if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
-            raise PatchError("invalid_patch", "补丁必须提供完整原文件 SHA-256。")
+            raise PatchError("invalid_patch", "A patch must provide the complete original file SHA-256.")
         if not isinstance(content, str) or "\x00" in content:
-            raise PatchError("invalid_patch", "补丁内容必须为无 NUL 的 UTF-8 文本。")
+            raise PatchError("invalid_patch", "Patch content must be UTF-8 text without NUL characters.")
         try:
             total += len(content.encode("utf-8"))
         except UnicodeError as error:
-            raise PatchError("invalid_patch", "补丁内容不是有效 UTF-8。") from error
+            raise PatchError("invalid_patch", "Patch content is not valid UTF-8.") from error
         if total > MAX_PATCH_BYTES:
-            raise PatchError("patch_budget_exhausted", "补丁内容超过64 KiB。")
+            raise PatchError("patch_budget_exhausted", "Patch content exceeds 64 KiB.")
         normalized.append({"path": relative, "base_sha256": fingerprint, "content": content})
     return {"changes": sorted(normalized, key=lambda item: item["path"])}
 
@@ -86,7 +86,7 @@ class PreparedPatch:
         request = normalize_patch(self.workspace, self.request())
         snapshot = capture_snapshot(self.workspace, [item["path"] for item in request["changes"]], cancelled=cancelled, deadline=deadline)
         if snapshot.fingerprint != self.snapshot_sha256:
-            raise PatchError("workspace_changed", "补丁基准已变化，必须重新预览审批。")
+            raise PatchError("workspace_changed", "The patch base changed; a new preview and approval are required.")
         return snapshot
 
 
@@ -101,22 +101,22 @@ def prepare_patch(workspace, arguments, *, cancelled=None, deadline=None):
     for change in request["changes"]:
         original = captured[change["path"]]
         if hashlib.sha256(original).hexdigest() != change["base_sha256"]:
-            raise PatchError("base_hash_mismatch", "补丁原文件 SHA-256 不匹配。")
+            raise PatchError("base_hash_mismatch", "Patch original file SHA-256 mismatch.")
         try:
             text = original.decode("utf-8")
         except UnicodeError as error:
-            raise PatchError("non_text_file", "补丁只修改有效 UTF-8 文本文件。") from error
+            raise PatchError("non_text_file", "Patches may modify only valid UTF-8 text files.") from error
         if "\x00" in text:
-            raise PatchError("non_text_file", "补丁拒绝二进制文件。")
+            raise PatchError("non_text_file", "Patches reject binary files.")
         if original == change["content"].encode("utf-8"):
-            raise PatchError("empty_patch", "补丁不能包含无变化项。")
+            raise PatchError("empty_patch", "A patch cannot contain unchanged items.")
         original_files.append((change["path"], original))
         delta = difflib.unified_diff(text.splitlines(keepends=True), change["content"].splitlines(keepends=True), fromfile=f"a/{change['path']}", tofile=f"b/{change['path']}")
         for line in delta:
             diffs.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
     diff = "".join(diffs)
     if len(diff.encode("utf-8")) > MAX_DIFF_BYTES:
-        raise PatchError("diff_budget_exhausted", "补丁 Diff 超过128 KiB。")
+        raise PatchError("diff_budget_exhausted", "Patch diff exceeds 128 KiB.")
     return PreparedPatch(root, json.dumps(request, ensure_ascii=False, sort_keys=True, allow_nan=False), snapshot.fingerprint, diff, tuple(original_files))
 
 
@@ -143,9 +143,9 @@ def apply_prepared_patch(plan, *, cancelled=None, deadline=None):
             check_abort(cancelled, deadline)
             current = capture_snapshot(plan.workspace, [change["path"]], cancelled=cancelled, deadline=deadline)
             if current.manifest()["files"][0]["sha256"] != change["base_sha256"]:
-                raise PatchError("workspace_changed", "写入前补丁目标已变化。")
+                raise PatchError("workspace_changed", "The patch target changed before writing.")
             if resolve_workspace_path(plan.workspace, change["path"], expect="file") != target:
-                raise PatchError("workspace_changed", "写入前补丁路径已变化。")
+                raise PatchError("workspace_changed", "The patch path changed before writing.")
             attempted.append(change["path"])
             os.replace(temporary, target)
             applied.append(change["path"])

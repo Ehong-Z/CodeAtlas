@@ -31,21 +31,21 @@ class CommandPresentationTests(unittest.TestCase):
             {"type": "model_finished", "turn_duration_ms": 60000, "model_calls": 8},
         ])
         text = render_view("metrics", state)
-        self.assertIn("实测速率 8.0/分钟", text)
-        self.assertIn("约 15 秒耗尽", text)
-        self.assertNotIn("预算预警", text)
+        self.assertIn("Observed rate 8.0/min", text)
+        self.assertIn("15 s remaining", text)
+        self.assertNotIn("Budget warning", text)
         state.events.append({"type": "model_finished", "turn_duration_ms": 90000, "model_calls": 9})
-        self.assertIn("预算预警", render_view("metrics", state))
+        self.assertIn("Budget warning", render_view("metrics", state))
         state.events[-1]["model_calls"] = 11
-        self.assertIn("已超预算", render_view("metrics", state))
+        self.assertIn("Over budget", render_view("metrics", state))
         state.busy = False
-        self.assertNotIn("耗尽", render_view("metrics", state))
+        self.assertNotIn("remaining", render_view("metrics", state))
         self.assertNotIn("tokens", text)
         state.events[-1]["model_calls"] = 2
-        self.assertNotIn("实测速率", render_view("metrics", state))
+        self.assertNotIn("Observed rate", render_view("metrics", state))
 
     def test_sequence_arrows_are_directed_and_narrow_layout_names_endpoints(self):
-        messages = [("RUNNER", "MODEL", "请求中文"), ("MODEL", "RUNNER", "返回中文")]
+        messages = [("RUNNER", "MODEL", "Requesting文"), ("MODEL", "RUNNER", "返回中文")]
         text = sequence_diagram(messages, 100)
         self.assertIn("┬", text)
         self.assertIn("►", text)
@@ -55,7 +55,7 @@ class CommandPresentationTests(unittest.TestCase):
             text = sequence_diagram(messages, width)
             self.assertTrue(all(cell_width(line) <= width for line in text.splitlines()))
         self.assertIn("RUNNER → MODEL", sequence_diagram(messages, 20))
-        self.assertEqual(sequence_diagram([], 80), "暂无调用记录")
+        self.assertEqual(sequence_diagram([], 80), "No recorded calls")
 
     def test_architecture_and_sequence_use_actual_bounded_records(self):
         state = TerminalState(view="explain", argument="architecture")
@@ -65,12 +65,12 @@ class CommandPresentationTests(unittest.TestCase):
             text = render_view("explain", state, width)
             self.assertNotIn("┌", text)
             self.assertIn("app/tools", text)
-            self.assertIn("已截断", text)
+            self.assertIn("Truncated", text)
             self.assertTrue(all(cell_width(line) <= width - 4 for line in text.splitlines()))
         state.argument = "sequence"
         state.events.extend({"type": "model_started", "tool_name": "实际调用"} for _ in range(122))
         text = render_view("explain", state)
-        self.assertIn("最近 120", text)
+        self.assertIn("Last 120", text)
         self.assertEqual(text.count("实际调用"), 120)
         self.assertNotIn("tool_finished", text)
 
@@ -79,15 +79,16 @@ class CommandPresentationTests(unittest.TestCase):
             side: {"status": "ok", "content": text} for side, text in
             (("base", "same\nold\n"), ("ours", "same\nours\n"), ("theirs", "same\ntheirs\n"))}}]}
         text = git_panel(data, "conflicts", 80)
-        for fragment in ("BASE → OURS", "BASE → THEIRS", "-old", "+ours", "+theirs", "完整审批"):
+        for fragment in ("BASE → OURS", "BASE → THEIRS", "-old", "+ours", "+theirs", "full approval"):
             self.assertIn(fragment, text)
         stages = data["files"][0]["stages"]
         stages["ours"]["content"] = "line\n" * 230
         stages.pop("theirs")
         text = git_panel(data, "conflicts", 120)
-        self.assertIn("未计算差异", text)
-        self.assertIn("后 206 行已折叠", text)
-        self.assertIn("此侧不存在", text)
+        self.assertIn("Large file: text preview only; diff", text)
+        self.assertIn("not computed", text)
+        self.assertIn("Next 206 lines folded", text)
+        self.assertIn("Absent on this side", text)
 
     def test_approval_leads_with_diff_and_keeps_all_metadata(self):
         preview = {"operation": {"operation_id": "full-id", "action": "apply_patch", "workspace": "工作区", "extra": "保留字段"},
@@ -96,7 +97,7 @@ class CommandPresentationTests(unittest.TestCase):
             text = approval_view(preview, width)
             for value in ("full-id", "保留字段", "保留元信息", "-old", "+new"):
                 self.assertIn(value, text)
-            self.assertLess(text.index("文件差异"), text.index("操作详情"))
+            self.assertLess(text.index("Unified diff"), text.index("Operation details"))
             self.assertTrue(all(cell_width(line) <= width for line in text.splitlines()))
 
     def test_reconciliation_links_receipt_and_checkpoint_by_real_event(self):
@@ -108,8 +109,8 @@ class CommandPresentationTests(unittest.TestCase):
         text = render_view("reconciliation", state)
         self.assertIn("actual-snapshot", text)
         self.assertIn("new-snapshot", text)
-        self.assertIn("未重放", text)
-        self.assertIn("结果仍待确认", text)
+        self.assertIn("Not replayed", text)
+        self.assertIn("Outcome remains unknown", text)
 
 
 class CommandInteractionTests(unittest.IsolatedAsyncioTestCase):
@@ -138,7 +139,7 @@ class CommandInteractionTests(unittest.IsolatedAsyncioTestCase):
                     pipe.send_text("\r")
                     await wait_until(lambda: deny.called)
                     deny.assert_called_once_with("请只改测试")
-                    self.assertIn("已提交拒绝", ui.state.notice)
+                    self.assertIn("Denial submitted", ui.state.notice)
                 self.assertEqual(ui.draft.buffer.document, Document("保留任务", 2))
                 with patch.object(ui.controller, "apply_conflict_draft", return_value=False):
                     self.assertFalse(ui.command("/resolve ours a.py"))
@@ -165,14 +166,14 @@ class CommandInteractionTests(unittest.IsolatedAsyncioTestCase):
                 ui.app.invalidate()
                 await wait_until(lambda: ui._activity_task is None)
                 self.assertTrue(timer.cancelled() or timer.done())
-                self.assertIn("· 运行中", str(ui._header()))
+                self.assertIn("· Running", str(ui._header()))
                 ui.command("/motion")
                 ui.app.invalidate()
                 await wait_until(lambda: ui._activity_task is not None)
                 ui.state.approval = {"operation": {"operation_id": "op"}}
                 ui.app.invalidate()
                 await wait_until(lambda: ui._activity_task is None)
-                self.assertIn("等待审批", str(ui._header()))
+                self.assertIn("Awaiting approval", str(ui._header()))
                 ui.state.approval = None
                 ui.controller.active.clear()
                 ui.app.invalidate()
@@ -193,15 +194,15 @@ class CommandInteractionTests(unittest.IsolatedAsyncioTestCase):
             task = asyncio.create_task(ui.app.run_async())
             try:
                 await wait_until(lambda: ui.app.is_running)
-                pipe.send_text("修改代码\r")
+                pipe.send_text("Modified代码\r")
                 await wait_until(lambda: ui.state.approval is not None)
                 ui.command("/deny")
-                pipe.send_text("只检查，不修改\r")
+                pipe.send_text("只检查，不Modified\r")
                 await wait_until(lambda: ui.state.turns == 1)
                 self.assertEqual(target.read_bytes(), b"value = 1\n")
                 self.assertEqual(backend.calls, 0)
                 result = next(message for message in ui.controller._runner.messages if message["role"] == "tool")
-                self.assertEqual(json.loads(result["content"])["rejection_reason"], "只检查，不修改")
+                self.assertEqual(json.loads(result["content"])["rejection_reason"], "只检查，不Modified")
                 self.assertIsNone(ui.state.approval)
                 self.assertFalse(ui.controller.deny_approval("重复提交"))
                 self.assertTrue(any(event.get("decision") == "denied" for event in ui.state.events))

@@ -10,9 +10,9 @@ from app.tui.views import COMMANDS, _metrics, approval_summary, render_view, tra
 class TuiViewTests(unittest.TestCase):
     def test_commands_and_help_share_deduplicated_common_first_order(self):
         expected = [
-            "/settings", "/model", "/reasoning", "/new", "/queue", "/memory", "/remember", "/forget", "/skills", "/skill", "/remember-global", "/forget-global", "/sessions", "/resume", "/cleanup-container", "/files",
+            "/settings", "/model", "/reasoning", "/new", "/plan", "/tasks", "/queue", "/memory", "/remember", "/forget", "/skills", "/skill", "/remember-global", "/forget-global", "/sessions", "/resume", "/cleanup-container", "/files",
             "/git", "/run", "/status", "/help", "/exit", "/file", "/session",
-            "/tools", "/requests", "/metrics", "/explain",
+            "/tools", "/requests", "/metrics", "/usage", "/changes", "/tests", "/explain",
             "/resolve", "/approve", "/deny", "/motion",
         ]
         self.assertEqual([command for command, _ in COMMANDS], expected)
@@ -24,11 +24,11 @@ class TuiViewTests(unittest.TestCase):
     def test_conversation_blocks_wrap_chinese_and_keep_real_tool_failures(self):
         state = TerminalState(entries=[Entry("user", "检查中文工作区" * 16),
             Entry("tool", "read_file", key="t", status="error", duration_ms=42),
-            Entry("assistant", "读取失败，请检查路径。")])
+            Entry("assistant", "Load failed，请检查路径。")])
         text = transcript(state, 79)
         self.assertIn("❯ 检查中文工作区", text)
-        self.assertIn("● 读取失败，请检查路径。", text)
-        self.assertIn("! read_file  error · 42ms", text)
+        self.assertIn("● Load failed，请检查路径。", text)
+        self.assertIn("! read_file  Failed · 42ms", text)
         self.assertNotIn("┃", text)
         self.assertTrue(all(cell_width(line) <= 75 for line in text.splitlines()))
 
@@ -44,10 +44,10 @@ class TuiViewTests(unittest.TestCase):
             self.assertEqual(len(items), 2)
             self.assertTrue(all(cell_width(line) <= width for line in items))
             self.assertIn("修复 中文", items[0])
-            self.assertIn("聊天会话", items[1])
+            self.assertIn("Session", items[1])
             self.assertNotIn(session_id, text)
-        self.assertIn("暂无已保存会话", sessions_panel({"status": "ok", "sessions": []}))
-        self.assertIn("正在读取", sessions_panel(None))
+        self.assertIn("No saved sessions", sessions_panel({"status": "ok", "sessions": []}))
+        self.assertIn("Loading", sessions_panel(None))
 
     def test_compact_tools_keep_failures_and_expanded_details(self):
         state = TerminalState(entries=[
@@ -55,34 +55,25 @@ class TuiViewTests(unittest.TestCase):
             Entry("tool", "read_file", key="b", status="ok"),
             Entry("tool", "read_file", key="c", status="error")])
         state.expanded.add("c")
-        state.details["c"] = {"tool_result": {"text": "路径不存在"}}
+        state.details["c"] = {"tool_result": {"text": "path missing"}}
         text = transcript(state)
-        self.assertIn("连续 2 次", text)
-        self.assertIn("! read_file  error", text)
-        self.assertIn("路径不存在", text)
+        self.assertEqual(text.count("+ read_file  Done"), 2)
+        self.assertIn("! read_file  Failed", text)
+        self.assertIn("path missing", text)
 
-    def test_mixed_completed_tools_sum_only_recorded_durations_and_keep_boundaries(self):
+    def test_tool_calls_remain_individual_and_only_recorded_durations_are_shown(self):
         state = TerminalState(entries=[
             Entry("tool", "read_file", key="a", status="ok", duration_ms=400),
             Entry("tool", "search_text", key="b", status="succeeded", duration_ms=700),
-            Entry("tool", "git_status", key="c", status="ok", duration_ms=90),
-            Entry("tool", "run_tests", key="d", status="failed", duration_ms=100),
-            Entry("tool", "read_file", key="e", status="running")])
-        state.expanded.update({"c", "d"})
-        state.details["c"] = {"tool_result": {"text": "保留已展开结果"}}
+            Entry("tool", "run_tests", key="c", status="failed", duration_ms=None),
+            Entry("tool", "read_file", key="d", status="running")])
         text = transcript(state)
-        self.assertIn("已完成 2 个动作 · 累计 1.1s", text)
-        self.assertIn("read_file / search_text", text)
-        self.assertIn("保留已展开结果", text)
-        self.assertIn("! run_tests  failed", text)
-        self.assertIn("· read_file  running", text)
-        self.assertEqual(transcript(state), text)
-        state.entries[1].duration_ms = None
-        self.assertIn("已记录 0.4s", transcript(state))
-        self.assertNotIn("累计", transcript(state))
-        state.entries.insert(1, Entry("assistant", "工具之间的回答"))
-        self.assertNotIn("已完成 2 个动作", transcript(state))
-        self.assertTrue(all(cell_width(line) <= 36 for line in render_view("chat", state, 40).splitlines()))
+        self.assertIn("+ read_file  Done · 400ms", text)
+        self.assertIn("+ search_text  Done · 700ms", text)
+        self.assertIn("! run_tests  Failed", text)
+        self.assertIn("Unknown · No final result recorded", text)
+        self.assertEqual(len(text.splitlines()), 4)
+        self.assertNotIn("0ms", text.splitlines()[2])
 
     def test_approval_summary_counts_real_diff_hunks_including_header_like_content(self):
         import difflib
@@ -93,15 +84,15 @@ class TuiViewTests(unittest.TestCase):
             ["x\n"], ["y\n"], fromfile="a/中文.py", tofile="b/中文.py", n=0))
         text = approval_summary({"operation": {"action": "apply_patch"}, "diff": diff,
             "effects": {"workspace_modified": True, "execution": False}})
-        self.assertIn("2 个文件 · +4 −3", text)
-        self.assertIn("修改工作区", text)
-        self.assertNotIn("容器", text)
-        self.assertIn("影响范围未记录", approval_summary({"operation": {"action": "apply_patch"}}))
+        self.assertIn("2 files · +4 −3", text)
+        self.assertIn("Modifies workspace", text)
+        self.assertNotIn("Containers", text)
+        self.assertIn("Impact unknown", approval_summary({"operation": {"action": "apply_patch"}}))
         text = approval_summary({"operation": {"action": "run_tests"},
             "manifest": {"files": [{"path": "app.py"}, {"path": "tests/test_app.py"}]},
             "effects": {"workspace_modified": False, "execution": "untrusted_python_tests_in_container", "network": "none"}})
-        self.assertIn("2 个快照文件", text)
-        self.assertIn("容器内执行测试 · 无网络", text)
+        self.assertIn("2 snapshot files", text)
+        self.assertIn("Tests in container · No network", text)
         self.assertNotIn("2 个测试", text)
 
     def test_file_tree_uses_real_rows_and_selection_without_raw_json(self):
@@ -139,7 +130,7 @@ class TuiViewTests(unittest.TestCase):
         self.assertEqual(bars[0].index("#"),3)
         self.assertGreater(bars[1].index("#"),bars[0].index("#"))
         self.assertIn("+150ms",text)
-        self.assertIn("未记录终点 / 结果未知",text)
+        self.assertIn("End missing / Unknown outcome",text)
 
     def test_git_merge_lanes_follow_real_parents_and_mark_cutoff(self):
         def commit(oid,parents):
@@ -150,14 +141,14 @@ class TuiViewTests(unittest.TestCase):
         self.assertIn("◎",text)
         self.assertIn("│─╮",text)
         self.assertIn("│─╯",text)
-        self.assertIn("界限外父提交：eeeeeeeeee",text)
+        self.assertIn("Parents outside range: eeeeeeeeee",text)
         self.assertEqual(sum("  " + oid*10 in line for line in text.splitlines() for oid in "abcd"),4)
 
     def test_conflict_metadata_does_not_claim_empty_content(self):
         state=TerminalState(view="git",argument="conflicts")
         state.views["git:conflicts"]={"status":"ok","files":[{"path":"a.py","stages":{"base":{"object_id":"a"},"ours":{"content":"ours"},"theirs":{"content":"theirs"}}}]}
         text=render_view("git",state,120,40)
-        self.assertIn("内容尚不可用",text)
+        self.assertIn("Content unavailable",text)
         self.assertIn("BASE",text)
         self.assertIn("OURS",text)
         self.assertIn("THEIRS",text)
@@ -167,12 +158,12 @@ class TuiViewTests(unittest.TestCase):
         state=TerminalState(view="status")
         state.views.update(model_name="configured-model",model_configured=True)
         text=render_view("status",state,80,30)
-        self.assertIn("已配置",text)
-        self.assertIn("未检测",text)
+        self.assertIn("Configured",text)
+        self.assertIn("Unverified",text)
         state.argument="check"
         state.views["status:check"]={"status":"unavailable","checked":True,"execution_enabled":False}
         text=render_view("status",state,80,30)
-        self.assertIn("实际检测结果",text)
+        self.assertIn("Observed probe results",text)
         self.assertIn("unavailable",text)
 
 

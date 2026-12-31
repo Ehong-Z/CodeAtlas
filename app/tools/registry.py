@@ -19,15 +19,15 @@ from app.agent.skills import SkillStore
 
 
 class ReadOnlyToolRegistry:
-    def __init__(self, workspace_root, *, max_output_chars=12000, cancelled=None, deadline=None, operations=None, artifact_store=None, extra_tools=(), skills=None):
+    def __init__(self, workspace_root, *, max_output_chars=12000, cancelled=None, deadline=None, operations=None, artifact_store=None, extra_tools=(), skills=None, enabled_tools=None):
         if type(max_output_chars) is not int or not 1 <= max_output_chars <= 1_000_000:
-            raise ValueError("max_output_chars 必须是有效正整数。")
+            raise ValueError("max_output_chars must be a valid positive integer.")
         self.workspace_root = resolve_workspace_root(workspace_root)
         self.max_output_chars = max_output_chars
         self.cancelled = cancelled or (lambda: False)
         self.deadline = deadline
         if operations is not None and not isinstance(operations, ReadOnlyOperations):
-            raise TypeError("operations 必须由可信宿主提供 ReadOnlyOperations。")
+            raise TypeError("operations must be ReadOnlyOperations supplied by the trusted host.")
         self._operations = operations or ReadOnlyOperations()
         self._recorder = None
         self.artifact_store = artifact_store
@@ -36,9 +36,30 @@ class ReadOnlyToolRegistry:
         self.skills = skills if skills is not None else SkillStore(self.workspace_root)
         extra_tools = register_specs([*self.skills.tool_specs(min(8192, max_output_chars), self.report_progress), *extra_tools])
         if any(not callable(spec.execute) or any(not value or value == "undeclared" for value in spec.boundary()) for spec in extra_tools.values()):
-            raise ToolRegistryError("扩展工具必须声明完整执行边界和执行函数。")
+            raise ToolRegistryError("Extension tools must declare complete execution boundaries and an execution function.")
         self._extra_boundaries = {name: spec.boundary() for name, spec in extra_tools.items()}
         self._specs = register_specs([*self._tool_specs(), *extra_tools.values()])
+        if enabled_tools is not None:
+            selected = frozenset(enabled_tools)
+            if selected - self._specs.keys():
+                raise ToolRegistryError("The enabled list contains unregistered tools.")
+            self._specs = {name: spec for name, spec in self._specs.items() if name in selected}
+        self._restrictions = []
+
+    def manifests(self):
+        return [spec.manifest() for spec in self._specs.values()]
+
+    def registry_boundary_check(self):
+        return {name: self._execution_allowed(spec) for name, spec in self._specs.items()}
+
+    @contextmanager
+    def restrict_tools(self, names, check=None):
+        """Narrow advertised and callable tools for one trusted host turn."""
+        self._restrictions.append((frozenset(names), check))
+        try:
+            yield self
+        finally:
+            self._restrictions.pop()
 
     @contextmanager
     def bind_context(self, *, run_id, call_id, on_progress=None):
@@ -65,14 +86,14 @@ class ReadOnlyToolRegistry:
 
     def attach_recorder(self, recorder):
         if recorder is not None and not (hasattr(recorder, "emit") or hasattr(recorder, "append_event")):
-            raise TypeError("recorder 必须提供 emit 或 append_event。")
+            raise TypeError("recorder must provide emit or append_event.")
         self._recorder = recorder
         return self
 
     @contextmanager
     def bind_cancellation(self, cancelled):
         if not callable(cancelled):
-            raise TypeError("cancelled 必须是可调用对象。")
+            raise TypeError("cancelled must be callable.")
         original = self.cancelled
         self.cancelled = lambda: original() or cancelled()
         try:
@@ -81,20 +102,20 @@ class ReadOnlyToolRegistry:
             self.cancelled = original
 
     def schemas(self):
-        return [spec.schema() for spec in self._specs.values()]
+        return [spec.schema() for spec in self._specs.values() if all(spec.name in names for names, _ in self._restrictions)]
 
     def _tool_specs(self):
-        specs = [ToolSpec(**schema, execute=lambda args, name=schema["name"]: self._execute_read_only(name, args), read_scope="workspace", write_scope="none", network="none", credentials="none", cleanup="not_required") for schema in self._read_only_schemas()]
+        specs = [ToolSpec(**schema, execute=lambda args, name=schema["name"]: self._execute_read_only(name, args), read_scope="workspace", write_scope="none", network="none", credentials="none", cleanup="not_required", allowed_in_plan=True, allowed_in_subagent=True) for schema in self._read_only_schemas()]
         return specs
 
     def _read_only_schemas(self):
         return [
-            {"name": "list_files", "description": "列出授权工作区内的非敏感文件。", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_entries": {"type": "integer", "minimum": 1}}, "additionalProperties": False}},
-            {"name": "read_file", "description": "读取授权工作区内的 UTF-8 文本文件。", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer", "minimum": 1}, "start_line": {"type": "integer", "minimum": 1}, "max_lines": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False}},
-            {"name": "search_text", "description": "在授权工作区内搜索文字。", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1}, "max_files": {"type": "integer", "minimum": 1}}, "required": ["query"], "additionalProperties": False}},
-            {"name": "git_status", "description": "观察授权工作区对应的 Git 状态。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
-            {"name": "git_diff", "description": "观察安全过滤后的暂存区与工作树 Diff；未跟踪文件只返回路径。", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
-            {"name": "rules", "description": "加载目标路径作用域内的 AGENTS.md 规则。", "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "additionalProperties": False}},
+            {"name": "list_files", "description": "List nonsensitive files within the authorized workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_entries": {"type": "integer", "minimum": 1}}, "additionalProperties": False}},
+            {"name": "read_file", "description": "Read UTF-8 text files within the authorized workspace.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_bytes": {"type": "integer", "minimum": 1}, "start_line": {"type": "integer", "minimum": 1}, "max_lines": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": False}},
+            {"name": "search_text", "description": "Search text within the authorized workspace.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}, "max_results": {"type": "integer", "minimum": 1}, "max_files": {"type": "integer", "minimum": 1}}, "required": ["query"], "additionalProperties": False}},
+            {"name": "git_status", "description": "Inspect Git status for the authorized workspace.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            {"name": "git_diff", "description": "Inspect safely filtered staged and worktree diffs; untracked files return paths only.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            {"name": "rules", "description": "Load AGENTS.md rules scoped to the target path.", "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "additionalProperties": False}},
         ]
 
     def execute(self, name: str, arguments) -> dict:
@@ -102,13 +123,13 @@ class ReadOnlyToolRegistry:
         self._record("tool_started", tool_name=name)
         try:
             if not isinstance(name, str) or not name.strip():
-                raise ToolRegistryError("工具名称无效。")
+                raise ToolRegistryError("Invalid tool name.")
             args = decode_arguments(arguments) if isinstance(arguments, str) else arguments
             if not isinstance(args, dict):
-                raise ProtocolError("工具参数必须是JSON对象。")
+                raise ProtocolError("Tool arguments must be a JSON object.")
             self._check_abort()
             self._validate_args(name, args)
-            self.report_progress({"text": "工具开始处理。"})
+            self.report_progress({"text": "Tool processing started."})
             result = self._dispatch(name, args)
         except ProtocolError as error:
             result = self._denied("invalid_arguments", str(error))
@@ -116,7 +137,7 @@ class ReadOnlyToolRegistry:
             code = self._error_code(error)
             result = {"status": code if code in {"cancelled", "timeout"} else "denied", "error": {"code": code, "message": str(error)}}
         result = self._bound_result(result)
-        self.report_progress({"text": "工具处理结束。"})
+        self.report_progress({"text": "Tool processing finished."})
         payload = {"tool_name": name, "status": result.get("status"), "elapsed_ms": round((time.monotonic() - started) * 1000, 3)}
         if "error" in result:
             payload["error_code"] = result["error"]["code"]
@@ -142,9 +163,12 @@ class ReadOnlyToolRegistry:
     def _dispatch(self, name, args):
         spec = self._specs.get(name)
         if spec is None:
-            return self._denied("unknown_tool", f"未知工具：{name}")
+            return self._denied("unknown_tool", f"Unknown tool: {name}")
+        for names, check in self._restrictions:
+            if name not in names or (check is not None and not check(name, args)):
+                return self._denied("plan_scope_denied", "The current plan phase, capabilities, or path scope does not permit this tool call.")
         if not self._execution_allowed(spec):
-            return self._denied("execution_domain_denied", "工具执行域或审批契约不匹配。")
+            return self._denied("execution_domain_denied", "Tool execution domain or approval contract mismatch.")
         result = spec.execute(args)
         if name in self._extra_boundaries:
             self._check_abort()
@@ -168,7 +192,7 @@ class ReadOnlyToolRegistry:
             return self._invoke_operation(name, git_diff, args, max_output_chars=self.max_output_chars, timeout_seconds=5, cancelled=self.cancelled, deadline=self.deadline)
         if name == "rules":
             return load_project_rules(self.workspace_root, args.get("target", "."))
-        return self._denied("unknown_tool", f"未知工具：{name}")
+        return self._denied("unknown_tool", f"Unknown tool: {name}")
 
     def _invoke_operation(self, name, default, arguments, *positional, **options):
         operation = self._operations.resolve(name, default)
@@ -187,18 +211,18 @@ class ReadOnlyToolRegistry:
 
     def _check_abort(self):
         if self.cancelled():
-            raise ToolRegistryError("操作已取消。")
+            raise ToolRegistryError("Operation cancelled.")
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            raise ToolRegistryError("操作超过时间预算。")
+            raise ToolRegistryError("Operation time budget exceeded.")
 
     @staticmethod
     def _error_code(error):
         if isinstance(error, PathPolicyError):
             return error.code
-        message = str(error)
-        if "取消" in message:
+        message = str(error).casefold()
+        if "cancelled" in message or "取消" in message:
             return "cancelled"
-        if "时间预算" in message or "超时" in message:
+        if any(term in message for term in ("time budget", "timed out", "时间预算", "超时")):
             return "timeout"
         return "invalid_arguments"
 

@@ -19,7 +19,6 @@ from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output.defaults import create_output
 from prompt_toolkit.mouse_events import MouseEventType
-from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import TextArea
 
 from app.core.version import build_info
@@ -33,18 +32,10 @@ from app.tui.sessions import SessionPicker
 from app.tui.state import TerminalState
 from app.tui.startup_status import startup_labels, footer_line
 from app.tui.text import cell_width, fit, safe_text, wrap
+from app.tui.theme import STYLE, chrome, status_label, use_ascii
 from app.tui.views import COMMANDS, EXPLAIN_SECTIONS, approval_summary, approval_view, reconciliation_operations, render_view
 
-STYLE = Style.from_dict({
-    "": "bg:default #d4d4d4", "header": "#a8a8a8", "input": "bg:default #eeeeee",
-    "input-rule": "bg:default #444444",
-    "hint": "#8a8a8a", "rule": "#444444", "title": "bold #ffffff",
-    "palette": "#929292", "palette.selected": "bold #eeeeee bg:#242424",
-    "approval": "bold #ffffff", "error": "#ffffff", "scrollbar.background": "#292929",
-    "scrollbar.button": "#888888", "text-area.prompt": "bold #eeeeee",
-})
-
-ARGUMENT_COMMANDS = {"/file", "/session", "/resolve", "/remember", "/forget", "/remember-global", "/forget-global", "/skills", "/skill", "/cleanup-container"}
+ARGUMENT_COMMANDS = {"/file", "/session", "/resolve", "/remember", "/forget", "/remember-global", "/forget-global", "/skills", "/skill", "/cleanup-container", "/plan", "/tasks"}
 
 
 class _BodyLexer(Lexer):
@@ -75,6 +66,7 @@ class TerminalUI:
         self.model_settings = model_settings
         self._settings_open = False
         self._sessions_open = False
+        self.ascii_only = use_ascii()
         self.state = TerminalState(animate=os.environ.get("CODEATLAS_REDUCED_MOTION", "").lower() not in {"1", "true", "yes"})
         self.state.views.update({"model_name": config.model_name, "model_configured": bool(config.model_endpoint), "persistence": store is not None,
             "budgets": {"max_model_turns": config.max_model_turns, "max_tool_calls": config.max_tool_calls, "max_output_chars": config.max_output_chars}})
@@ -100,7 +92,7 @@ class TerminalUI:
         self._last_body_fragments = None
         self._file_locations = {}
         self._architecture_restore = None
-        self.file_search = TextArea(multiline=False, height=1, wrap_lines=False, prompt="筛选 ❯ ", name="file-search")
+        self.file_search = TextArea(multiline=False, height=1, wrap_lines=False, prompt=self._text("Filter ❯ "), name="file-search")
         self.file_search.buffer.on_text_changed += lambda _: self._file_filter_changed()
         self.body = TextArea(read_only=True, scrollbar=False, wrap_lines=True, focusable=True, name="conversation", text="")
         self.body.window.always_hide_cursor = Condition(lambda: True)
@@ -108,8 +100,8 @@ class TerminalUI:
         self.body.window.content = self.body.control
         self.draft = TextArea(multiline=True, height=Dimension(min=1, max=5), dont_extend_height=True,
             style="class:input", name="task-input")
-        self.approval = TextArea(multiline=False, height=1, prompt="审批 › ", style="class:approval", name="approval-input")
-        self.denial = TextArea(multiline=False, height=1, prompt="原因 › ", name="denial-input")
+        self.approval = TextArea(multiline=False, height=1, prompt=self._text("Approve › "), style="class:approval", name="approval-input")
+        self.denial = TextArea(multiline=False, height=1, prompt=self._text("Reason › "), name="denial-input")
         self.draft.buffer.on_text_changed += lambda _: self._filter_changed()
         header = ConditionalContainer(Window(FormattedTextControl(self._header), height=1, style="class:header"),
             filter=Condition(lambda: not (self.state.welcome and self.state.view == "chat")))
@@ -118,9 +110,9 @@ class TerminalUI:
             Window(FormattedTextControl(self._status), height=1, wrap_lines=False, style="class:hint"),
             filter=Condition(lambda: bool(self._status())))
         approval_panel = ConditionalContainer(HSplit([
-            Window(FormattedTextControl(self._approval_label), height=lambda: len(self._approval_label().splitlines())),
+            Window(FormattedTextControl(self._approval_label), height=lambda: min(len(self._approval_label().splitlines()), max(1, self._size()[1] - 10))),
             DynamicContainer(lambda: self.denial if self.denying else self.approval),
-            Window(FormattedTextControl(lambda: "Enter 确认拒绝 · 原因可留空，最多 2000 字 · Esc 返回审批" if self.denying else "精确输入 approve <完整 ID> · /deny 拒绝 · Esc 收起；收起不会批准"), height=1, style="class:hint")]),
+            Window(FormattedTextControl(lambda: "Enter deny · Optional reason (max 2000 chars) · Esc back" if self.denying else "Type approve <full ID> · /deny deny · Esc hide (keeps pending)"), height=1, style="class:hint")]),
             filter=Condition(lambda: self.state.approval is not None and self.approval_visible))
         root = HSplit([header,
             ConditionalContainer(self.file_search, filter=Condition(lambda: self.state.view == "files")),
@@ -129,9 +121,9 @@ class TerminalUI:
                 wrap_lines=False, style="class:hint"), filter=Condition(lambda: bool(self.state.pending_messages))),
             ConditionalContainer(Window(FormattedTextControl(self._palette_rows), height=self._palette_height,
                 wrap_lines=False, style="class:palette"), filter=Condition(lambda:self.palette_open and self._skill_query() is not None)),
-            Window(height=1, char="─", style="class:input-rule"),
-            VSplit([Window(FormattedTextControl("❯ "), width=2), self.draft, Window(width=1)], height=self._editor_height, style="class:input"),
-            Window(height=1, char="─", style="class:input-rule"),
+            Window(height=1, char=self._text("─"), style="class:input-rule"),
+            VSplit([Window(FormattedTextControl(self._text("❯ ")), width=2), self.draft, Window(width=1)], height=self._editor_height, style="class:input"),
+            Window(height=1, char=self._text("─"), style="class:input-rule"),
             ConditionalContainer(Window(FormattedTextControl(self._palette_rows), height=self._palette_height,
                 wrap_lines=False, style="class:palette"), filter=Condition(lambda:self.palette_open and self._skill_query() is None)), footer])
         self.settings_panel = ModelSettingsPanel(self)
@@ -143,6 +135,9 @@ class TerminalUI:
             mouse_support=True, erase_when_done=True, cursor=CursorShape.BLOCK)
         self.controller.notify = self.app.invalidate
 
+    def _text(self, value):
+        return chrome(value, self.ascii_only)
+
     def _size(self):
         size = self.app.output.get_size()
         return max(1, size.columns - 2 * self._inset()), size.rows
@@ -153,12 +148,12 @@ class TerminalUI:
     def _header(self):
         frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         elapsed = max(0, time.monotonic() - self._indicator_started) if self._indicator_started is not None else 0
-        spinner = frames[int(elapsed / .08) % len(frames)] if self.state.animate else "·"
-        activity = "  等待审批" if self.state.approval else f"  {spinner} 运行中" if self.controller.active.is_set() else ""
+        spinner = frames[int(elapsed / .08) % len(frames)] if self.state.animate and not self.ascii_only else "·"
+        activity = "  Awaiting approval" if self.state.approval else f"  {spinner} Running" if self.controller.active.is_set() else ""
         context = "" if self.state.view == "chat" else "  / " + safe_text(self.state.view.upper())
         if self.state.argument:
             context += " / " + safe_text(self.state.argument)
-        return [("class:title", "CodeAtlas"), ("", "  v" + build_info()["version"] + context + activity)]
+        return [("class:title", "CodeAtlas"), ("", self._text("  v" + build_info()["version"] + context + activity))]
 
     def _sync_activity(self):
         # Pi Loader: reset on start, 80ms frames, no idle/static/approval timer.
@@ -197,52 +192,68 @@ class TerminalUI:
         width, _ = self._size()
         visible = max(0, self._queue_height() - 1)
         remaining = max(0, len(messages) - visible)
-        label = f"待发送 {len(messages)} · /queue" + (" · 已暂停" if self.state.queue_paused else "")
+        label = f"Queued {len(messages)} · /queue" + (" · Paused" if self.state.queue_paused else "")
         if remaining:
-            label += f" · 另 {remaining} 条"
+            label += f" · More {remaining} messages"
         return "\n".join(fit(line, width, pad=False) for line in [label,
-            *("  未发送 · " + item["text"].replace("\n", " ↵ ") for item in messages[:visible])])
+            *("  Unsent · " + item["text"].replace("\n", " ↵ ") for item in messages[:visible])])
 
     def _status(self):
         if self.state.closing:
-            status = "正在取消并等待执行清理与会话保存…"
+            status = "Cancelling; waiting for cleanup and session save..."
         else:
             notice = self.state.notice
             rules = self.state.view == "explain" and self.state.argument == "state"
-            if rules and not self.state.error and not self.state.approval and notice.startswith("检查完成；显示实际采集时间"):
+            if rules and not self.state.error and not self.state.approval and notice.startswith("Inspection complete; actual observation time shown"):
                 notice = ""
             status = self.state.error or notice
             if self.state.error and notice and notice != self.state.error:
                 status = f"{self.state.error}: {notice}"
             if not status:
-                status = "结果待核对 · 草稿可编辑" if self.state.status in {"unknown","conflict"} else "运行中 · 草稿可编辑" if self.controller.active.is_set() else ""
+                status = "Unknown outcome · Draft editable" if self.state.status in {"unknown","conflict"} else "Running · Draft editable" if self.controller.active.is_set() else ""
                 if self.state.status not in {"unknown", "conflict"} and self.controller.active.is_set() and self.state.busy_started_at is not None:
                     elapsed = max(0, time.monotonic() - self.state.busy_started_at)
                     if elapsed >= 1:
-                        status = f"{'仍在运行' if elapsed >= 10 else '运行中'} · 已用时 {elapsed:.1f}s · 草稿可编辑"
+                        status = f"{'Still running' if elapsed >= 10 else 'Running'} · Elapsed {elapsed:.1f}s · Draft editable"
             if rules and not status:
-                status = "规则说明 · Esc 返回"
+                status = "State rules · Esc back"
         if self.state.status == "unknown" and self.state.operation_session_id and not self.state.closing:
-            status = "/reconcile 检查操作结果 · " + status
+            status = "/reconcile inspect outcome · " + status
         width, _ = self._size()
-        return fit(" " + status, width, pad=False) if status else ""
+        return fit(self._text(" " + status), width, pad=False) if status else ""
 
     def _footer(self):
         width, _ = self._size()
         model = startup_labels(model_name=f"{self.config.model_name} · {self.config.model_reasoning_effort or 'default'}", model_configured=bool(self.config.model_endpoint),
             model_status=self.state.model_status)["model"]
-        return footer_line(self.workspace, model, width)
+        snapshot = self.state.views.get("git:status", {}) or {}
+        branch = next((line[3:].split("...", 1)[0] for line in snapshot.get("porcelain", "").splitlines()
+                       if line.startswith("## ")), None) if snapshot.get("status") == "ok" else None
+        status = "Awaiting approval" if self.state.approval else "Running" if self.state.busy else status_label(self.state.status)
+        if self.state.status == "completed" and self.state.completion_report and self.state.completion_report.get("is_complete") is not True:
+            status = "Incomplete"
+        token_summary = None
+        if width >= 100 and self.state.usage_records:
+            from app.agent.usage import summarize
+            usage = summarize([record for record in self.state.usage_records.values() if record["task_id"] == self.state.task_id])
+            if usage["has_confirmed"]:
+                incomplete = usage["requests"] - usage["classes"].get("complete", 0)
+                token_summary = f"confirmed {usage['confirmed_total']} tokens"
+                if incomplete:
+                    token_summary += f" · {incomplete} incomplete"
+        elapsed = max(0, time.monotonic() - self.state.busy_started_at) if self.state.busy_started_at is not None else None
+        return self._text(footer_line(self.workspace, model, width, branch=branch, status=status, elapsed=elapsed, usage=token_summary))
 
     def _approval_label(self):
         preview = self.state.approval or {}
         operation = preview.get("operation", {})
         width, _ = self._size()
-        label = "拒绝此操作 · 尚未提交" if self.denying else approval_summary(preview)
-        return wrap(label + "\n操作 ID " + str(operation.get("operation_id", "")), max(1,width-4))
+        label = "Deny operation · Not submitted" if self.denying else approval_summary(preview)
+        return wrap(self._text(label + "\nOperation ID " + str(operation.get("operation_id", ""))), max(1,width-4))
 
     def _open_denial(self, reason=""):
         if not self.state.approval:
-            self.state.notice = "没有等待审批的操作。"
+            self.state.notice = "No operation awaiting approval."
             return False
         if not self.denying:
             self.denial.text = reason
@@ -260,9 +271,9 @@ class TerminalUI:
         name = os.path.basename(os.path.normpath(str(self.workspace))) or str(self.workspace)
         width = max(1, width - 2)
         brand_width = max(map(cell_width, WORDMARK))
-        full_brand = width >= brand_width and height >= 20
-        details = ["v" + build_info()["version"], "工作区  " + safe_text(name), "",
-            "模型  " + status["model"], "会话  " + status["session"], "执行  " + status["execution"]]
+        full_brand = not self.ascii_only and width >= brand_width and height >= 20
+        details = ["v" + build_info()["version"], "Workspace  " + safe_text(name), "",
+            "Model  " + status["model"], "Session  " + status["session"], "Execution  " + status["execution"]]
         rows: list[list[tuple[str, str]]] = [[("", "")]]
         if full_brand:
             rows.extend(banner_fragments(line, index) for index, line in enumerate(WORDMARK))
@@ -324,9 +335,11 @@ class TerminalUI:
             items = [(level, description) for level, description in self.model_settings.reasoning_choices()]
             return [("/reasoning " + level, description) for level, description in filter_commands(items, query)]
         first = query.partition(" ")[0]
+        if first in {"thinking", "view", "recover"}:
+            return []
         items = COMMANDS
         if first == "reconcile" or self.state.status == "unknown" and self.state.operation_session_id:
-            items = [*items, ("/reconcile", "检查操作结果")]
+            items = [*items, ("/reconcile", "Inspect operation outcome")]
         exact = [(command, description) for command, description in items if command == "/"+first]
         if " " in query and exact:
             return exact
@@ -346,7 +359,7 @@ class TerminalUI:
             start = max(0, min(self.palette_index - visible // 2, len(matches) - visible))
             rows = []
             if budget >= 3:
-                rows.append(("class:hint", fit(f"技能 · 匹配 {len(matches)} 个 · {self.palette_index + 1 if matches else 0}/{len(matches)}", width, pad=False)))
+                rows.append(("class:hint", fit(f"Skills · Matches {len(matches)} · {self.palette_index + 1 if matches else 0}/{len(matches)}", width, pad=False)))
             for index in range(start, min(start + visible, len(matches))):
                 command, description = matches[index]
                 name = command.split(":", 1)[1]
@@ -354,12 +367,12 @@ class TerminalUI:
                 label = fit(name, min(32, max(8, width // 2)))
                 rows.append(("class:palette.selected" if selected else "class:palette", fit(f"{'› ' if selected else '  '}{label} {description}", width, pad=False)))
             if not matches:
-                rows.append(("class:hint", fit("没有匹配的技能", width, pad=False)))
+                rows.append(("class:hint", fit("No matching skills", width, pad=False)))
             if budget >= 3:
-                rows.append(("class:hint", fit("↑↓ 选择 · PgUp/PgDn 翻页 · Tab/Enter 填入 · Esc 关闭", width, pad=False)))
+                rows.append(("class:hint", fit("↑↓ select · PgUp/PgDn page · Tab/Enter fill · Esc close", width, pad=False)))
             return rows
         if not matches:
-            return [("class:hint", fit("  没有匹配命令", width, pad=False))]
+            return [("class:hint", fit("  No matching commands", width, pad=False))]
         self.palette_index %= len(matches)
         column = min(56, max(20, int((width - 2) * .4)))
 
@@ -395,10 +408,10 @@ class TerminalUI:
             start += 1
         while end < len(entries) and used(start, end + 1) <= budget:
             end += 1
-        rows = [("class:hint", fit(f"  ↑ 还有 {start} 项", width, pad=False))] if start else []
+        rows = [("class:hint", fit(f"  ↑ More {start} items", width, pad=False))] if start else []
         rows.extend(line for entry in entries[start:end] for line in entry)
         if end < len(entries):
-            rows.append(("class:hint", fit(f"  ↓ 还有 {len(entries) - end} 项", width, pad=False)))
+            rows.append(("class:hint", fit(f"  ↓ More {len(entries) - end} items", width, pad=False)))
         if len(rows) > budget:
             return entries[self.palette_index][:budget]
         return rows
@@ -408,7 +421,7 @@ class TerminalUI:
         for index, row in enumerate(self._palette_lines()):
             if index:
                 rows.append(("", "\n"))
-            rows.append(row)
+            rows.append((row[0], self._text(row[1])))
         return rows
 
     def _move_palette(self, delta, *, page=False):
@@ -454,10 +467,10 @@ class TerminalUI:
             self.file_search.buffer.document = document
             self.row_index = index
             self.app.layout.focus(self.file_search)
-        elif name in {"file", "git", "session"}:
+        elif name in {"file", "git", "session", "usage", "changes", "tests"}:
             self.app.layout.focus(self.body)
         if not self.controller.request_view(name,argument):
-            self.state.notice="运行中：显示最近快照；完成后重新打开可刷新。"
+            self.state.notice="Running: latest snapshot shown; reopen after task to refresh."
 
     def _file_filter_changed(self):
         self.row_index = 0
@@ -470,7 +483,7 @@ class TerminalUI:
         if name not in {"exit", "quit"}:
             self._queue_exit_confirmation = None
         if name in {"new", "resume"} and self.controller.queued_messages():
-            self.state.notice = "请先发送或删除 /queue 中的待处理消息。"
+            self.state.notice = "Send or remove pending messages in /queue first."
             return False
         if name == "queue":
             self.state.view, self.state.argument = "queue", ""
@@ -478,18 +491,23 @@ class TerminalUI:
             self.row_index = 0
             self.app.layout.focus(self.body)
             return True
-        if name in {"memory", "remember", "forget", "remember-global", "forget-global", "skills", "skill"}:
+        if name == "tasks" and argument in {"", "show"}:
+            self.state.view, self.state.argument = "tasks", ""
+            self.state.follow = False
+            self.app.layout.focus(self.body)
+            return True
+        if name in {"memory", "remember", "forget", "remember-global", "forget-global", "skills", "skill", "plan", "tasks"}:
             if not self.controller.submit(text):
-                self.state.notice="请先完成当前运行或结果核对。"
+                self.state.notice="Finish current task or reconcile outcome first."
                 return False
             self.state.view,self.state.argument="chat",""
             return True
         if name == "reasoning":
             if self.controller.active.is_set() or self._settings_open or self.state.approval or self.model_settings is None:
-                self.state.notice="请等待任务和审批结束后再配置模型。"
+                self.state.notice="Wait for task and approval before configuring a model."
                 return False
             if not self.config.model_endpoint:
-                self.state.notice="请先通过 /settings 配置模型。"
+                self.state.notice="Configure a model with /settings first."
                 return False
             if not argument:
                 self._open_palette(reasoning=True)
@@ -497,26 +515,26 @@ class TerminalUI:
                 try:
                     message=self.controller.update_model({"model_reasoning_effort": None if argument=="default" else argument})
                 except (OSError, ValueError):
-                    self.state.notice="未更改推理强度，请检查选项、模型兼容性或配置文件。"
+                    self.state.notice="Reasoning unchanged; check option, model compatibility or config."
                     return False
                 self.config=self.model_settings.config
                 self.state.model_status = None
-                self.state.notice=f"推理强度 {argument}；下一轮生效。{message}"
+                self.state.notice=f"Reasoning {argument}; applies next turn.{message}"
         elif name in {"settings", "model"}:
             if self.controller.active.is_set() or self._settings_open or self._sessions_open or self.state.approval or self.state.closing or self.model_settings is None:
-                self.state.notice="请等待任务和审批结束后再配置模型。"
+                self.state.notice="Wait for task and approval before configuring a model."
                 return False
             self.settings_panel.open(switching=name == "model")
         elif name in {"exit", "quit"}:
             if self.controller.active.is_set():
-                self.state.notice="运行期间请先 Ctrl+C 取消；清理完成后 /exit。"
+                self.state.notice="Ctrl+C to cancel; /exit after cleanup."
                 return False
             return self._request_shutdown()
         elif name == "deny":
             return self._open_denial(argument)
         elif name == "approve":
             if not self.state.approval:
-                self.state.notice="没有等待审批的操作。"
+                self.state.notice="No operation awaiting approval."
                 return False
             self.approval_visible=True
             self.denying=False
@@ -524,22 +542,22 @@ class TerminalUI:
             self.app.layout.focus(self.approval)
         elif name == "new":
             if not self.controller.new_session():
-                self.state.notice="运行中或结果尚需核对；不能新建会话。"
+                self.state.notice="Cannot start a session while running or outcome needs reconciliation."
                 return False
             self.state.view,self.state.argument="chat",""
         elif name == "resume" and argument:
             if not self.controller.resume(argument):
-                self.state.notice="请等待当前运行结束。"
+                self.state.notice="Wait for current task."
                 return False
             self.state.view,self.state.argument="chat",""
         elif name in {"sessions", "resume"}:
             if self._settings_open or self._sessions_open or self.state.approval or self.state.closing:
-                self.state.notice="请先关闭当前面板或处理审批。"
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             self.session_picker.open()
         elif name == "reconcile":
             if self._settings_open or self._sessions_open or self.state.approval or self.state.closing:
-                self.state.notice="请先关闭当前面板或处理审批。"
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             identifiers=argument.split()
             if not identifiers and self.state.operation_session_id:
@@ -551,10 +569,10 @@ class TerminalUI:
                 if accepted:
                     self.state.views.pop("reconciliation-result:" + session_id, None)
             else:
-                self.state.notice="格式：/reconcile session_id operation_id；结果不明时可直接 /reconcile"
+                self.state.notice="Usage: /reconcile session_id operation_id; /reconcile for current unknown outcome"
                 return False
             if not accepted:
-                self.state.notice="请等待当前运行结束后再检查；草稿已保留。"
+                self.state.notice="Wait for task before inspecting; draft preserved."
                 return False
             self.state.view,self.state.argument="reconciliation",session_id
             self.row_index = 0
@@ -563,14 +581,14 @@ class TerminalUI:
             self.app.layout.focus(self.body)
         elif name == "cleanup-container":
             if self._settings_open or self._sessions_open or self.state.approval or self.state.closing:
-                self.state.notice="请先关闭当前面板或处理审批。"
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             identifiers=argument.split()
             if len(identifiers) not in {2, 3}:
-                self.state.notice="格式：/cleanup-container session_id operation_id [确认令牌]；省略令牌只预览。"
+                self.state.notice="Usage: /cleanup-container session_id operation_id [confirmation]; omit token to preview."
                 return False
             if not self.controller.cleanup_container(*identifiers):
-                self.state.notice="请等待当前运行结束后再清理；草稿已保留。"
+                self.state.notice="Wait for task before cleanup; draft preserved."
                 return False
             self.state.view,self.state.argument="container-cleanup"," ".join(identifiers[:2])
             self.state.views.pop("container-cleanup:" + self.state.argument, None)
@@ -580,18 +598,18 @@ class TerminalUI:
         elif name == "resolve":
             side,_,path=argument.partition(" ")
             if side not in {"base","ours","theirs"} or not path:
-                self.state.notice="格式：/resolve ours|theirs|base path；生成草稿并逐项审批。"
+                self.state.notice="Usage: /resolve ours|theirs|base path; prepare a draft for separate approval."
                 return False
             if not self.controller.apply_conflict_draft(path,side):
-                self.state.notice="请先完成当前运行或结果核对。"
+                self.state.notice="Finish current task or reconcile outcome first."
                 return False
             self.state.view,self.state.argument="run",""
         elif name == "motion":
             self.state.animate=not self.state.animate
-            self.state.notice="运行指示动画已开启" if self.state.animate else "减少动态效果：运行指示静止"
+            self.state.notice="Activity animation enabled" if self.state.animate else "Reduced motion: static activity indicator"
         elif name in {"help","tools","run","requests"}:
             if name in {"tools", "run"} and (self._settings_open or self._sessions_open or self.state.approval or self.state.closing):
-                self.state.notice="请先关闭当前面板或处理审批。"
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             self.state.view,self.state.argument=name,""
             self.state.follow=False
@@ -601,7 +619,7 @@ class TerminalUI:
                 self.app.layout.focus(self.body)
         elif name == "metrics":
             if self._settings_open or self._sessions_open or self.state.approval or self.state.closing:
-                self.state.notice="请先关闭当前面板或处理审批。"
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             self.state.view,self.state.argument=name,""
             self.state.metrics_expanded = False
@@ -614,7 +632,7 @@ class TerminalUI:
                 self._menu_text("/explain ")
                 return True
             if argument not in dict(EXPLAIN_SECTIONS):
-                self.state.notice="未知图类型；/explain 打开选择菜单。"
+                self.state.notice="Unknown diagram; /explain to choose."
                 return False
             if argument == "state" and self.state.approval:
                 return False
@@ -626,21 +644,21 @@ class TerminalUI:
                 self.state.architecture.reset()
                 self._architecture_restore = None
                 self.controller.request_view("architecture")
-        elif name in {"files","file","session","git","status"}:
-            if name in {"files", "file", "git", "session"} and (self._settings_open or self._sessions_open or self.state.approval or self.state.closing):
-                self.state.notice="请先关闭当前面板或处理审批。"
+        elif name in {"files","file","session","git","status", "usage", "changes", "tests"}:
+            if name in {"files", "file", "git", "session", "usage", "changes", "tests"} and (self._settings_open or self._sessions_open or self.state.approval or self.state.closing):
+                self.state.notice="Close the panel or resolve approval first."
                 return False
             if name in {"file","session"} and not argument:
-                self.state.notice=f"需要参数：/{name} path_or_id"
+                self.state.notice=f"Argument required: /{name} path_or_id"
                 return False
             if name == "git":
                 section, _, path = (argument or "status").partition(" ")
                 if section not in dict(GIT_SECTIONS) or (path and section != "conflicts"):
-                    self.state.notice="Git 页面：status / diff / history / conflicts [path]"
+                    self.state.notice="Git: status / diff / history / conflicts [path]"
                     return False
             self._load(name,argument if name!="git" else argument or "status")
         else:
-            self.state.notice="未知命令；Ctrl+P 查看菜单。"
+            self.state.notice="Unknown command; Ctrl+P for commands."
             return False
         return True
 
@@ -665,7 +683,7 @@ class TerminalUI:
         if self.state.view == "queue":
             text = self.controller.take_queued(row["id"])
             if text is None:
-                self.state.notice = "消息已开始执行或已移除；请重新选择。"
+                self.state.notice = "Message started or removed; select again."
                 return
             draft = text + ("\n" + self.draft.text if self.draft.text else "")
             self.draft.buffer.document = Document(draft, len(text))
@@ -676,9 +694,9 @@ class TerminalUI:
         elif self.state.view=="reconciliation":
             if self.controller.reconcile(self.state.argument, row["operation_id"]):
                 self.state.views.pop("reconciliation-result:" + self.state.argument, None)
-                self.state.notice = "正在检查操作结果…"
+                self.state.notice = "Inspecting operation outcome..."
             else:
-                self.state.notice = "请等待当前检查结束。"
+                self.state.notice = "Wait for current inspection."
         else:
             self._load("session", row["session_id"])
 
@@ -698,7 +716,7 @@ class TerminalUI:
             pending = tuple(item["id"] for item in self.controller.queued_messages())
             if pending and not confirmed and self._queue_exit_confirmation != pending:
                 self._queue_exit_confirmation = pending
-                self.state.notice = f"还有 {len(pending)} 条未发送消息，退出将丢弃；再次 /exit 或 Ctrl+D 确认，或 /queue 查看。"
+                self.state.notice = f"Pending {len(pending)} unsent messages will be discarded; /exit or Ctrl+D again to confirm, /queue to inspect."
                 return False
             if self._settings_open:
                 self.settings_panel.close()
@@ -724,7 +742,7 @@ class TerminalUI:
                 self.state.view,self.state.argument="chat",""
                 self.state.follow=True
             else:
-                self.state.notice="当前不能发送，或队列已满（20 条 / 64,000 字符）；草稿已保留。"
+                self.state.notice="Cannot send or queue full (20 messages / 64,000 chars); draft preserved."
         if accepted and not self.palette_open:
             self.draft.text=""
 
@@ -737,19 +755,27 @@ class TerminalUI:
         architecture_focus = Condition(lambda: self._architecture_open() and not self.palette_open and
             not self.state.approval and self.app.layout.has_focus(self.body))
         architecture_rows = Condition(lambda: architecture_focus() and bool(self.state.architecture.items()))
+        @keys.add("c-o", filter=Condition(lambda: not self.state.approval and not self.palette_open))
+        def toggle_output(event):
+            keys = {entry.key for entry in self.state.entries if entry.role == "tool" and entry.key}
+            if keys and keys <= self.state.expanded:
+                self.state.expanded.difference_update(keys)
+            else:
+                self.state.expanded.update(keys)
+
         @keys.add("c-r", filter=architecture_focus)
         def refresh_architecture(event):
-            self.state.notice = "正在刷新静态导入关系…" if self.controller.request_view("architecture") else "当前无法刷新；显示最近快照。"
+            self.state.notice = "Refreshing static imports..." if self.controller.request_view("architecture") else "Cannot refresh; showing latest snapshot."
         queue_focus = Condition(lambda: not self.palette_open and self.state.view == "queue" and self.app.layout.has_focus(self.body))
         @keys.add("delete", filter=queue_focus)
         def delete_queued(event):
             rows = self._selectable_rows()
             if rows:
                 removed = self.controller.take_queued(rows[min(self.row_index, len(rows) - 1)]["id"])
-                self.state.notice = "已删除未发送消息。" if removed is not None else "消息已开始执行或已移除。"
+                self.state.notice = "Unsent message removed." if removed is not None else "Message started or removed."
         @keys.add("c-r", filter=queue_focus)
         def continue_queued(event):
-            self.state.notice = "正在继续队列。" if self.controller.continue_queue() else "当前不能继续；请等待任务结束或先核对操作结果。"
+            self.state.notice = "Continuing queue." if self.controller.continue_queue() else "Cannot continue; wait for task or reconcile outcome first."
         git_focus = Condition(lambda: not self.palette_open and self.state.view == "git" and self.app.layout.has_focus(self.body))
         file_focus = Condition(lambda: not self.palette_open and self.state.view == "files" and
             (self.app.layout.has_focus(self.file_search) or self.app.layout.has_focus(self.body)))
@@ -799,21 +825,21 @@ class TerminalUI:
                             self._open_palette()
                             self._menu_text(direct)
                 else:
-                    self.state.notice="没有匹配的技能；请修改前缀或 Esc 关闭。" if self._skill_query() is not None else "未知命令；没有匹配命令，Esc 返回任务输入。"
+                    self.state.notice="No matching skills; edit prefix or Esc close." if self._skill_query() is not None else "Unknown command; Esc back to input."
             elif self.app.layout.has_focus(self.denial):
                 if self.controller.deny_approval(self.denial.text):
-                    self.state.notice="已提交拒绝，正在记录结果。"
+                    self.state.notice="Denial submitted; recording result."
                 else:
-                    self.state.notice="拒绝未提交：原因最多 2000 字，且操作必须仍在等待审批。"
+                    self.state.notice="Denial not submitted: max 2000 chars; operation must still be pending."
             elif self.app.layout.has_focus(self.approval):
                 if self.approval.text=="/deny":
                     self.approval.text=""
                     self._open_denial()
                 elif not self.controller.answer_approval(self.approval.text):
-                    self.state.notice="审批未提交：必须输入 approve <完整 operation_id>，逐字匹配。"
+                    self.state.notice="Approval not submitted: type approve <full operation_id> exactly."
                 else:
                     self.approval.text=""
-                    self.state.notice="已提交批准，正在核对操作。"
+                    self.state.notice="Approval submitted; verifying operation."
             elif self.app.layout.has_focus(self.body) and self.state.view=="tools":
                 entries=[e for e in self.state.entries if e.role=="tool"]
                 if entries:
@@ -824,7 +850,7 @@ class TerminalUI:
                 activity = self.state.views.get("activity") or {}
                 if self.state.metrics_expanded and activity.get("status") != "ok":
                     if not self.controller.request_view("activity"):
-                        self.state.notice = "运行中：显示已采集趋势；活动数据可稍后重新展开读取。"
+                        self.state.notice = "Running: recorded trends shown; reopen later to refresh."
             elif architecture_focus():
                 if self.state.architecture.enter(self.body.buffer.cursor_position, self.body.window.vertical_scroll):
                     self.body.buffer.cursor_position = 0
@@ -847,7 +873,7 @@ class TerminalUI:
                 self._close_palette(restore=self._skill_query() is None)
             elif self.state.approval and self.denying:
                 self.denying=False
-                self.state.notice="已返回审批；尚未拒绝操作。"
+                self.state.notice="Returned to approval; denial not submitted."
                 self.app.layout.focus(self.approval)
             elif self.state.approval and self.approval_visible:
                 self.approval_visible=False
@@ -859,7 +885,7 @@ class TerminalUI:
                 self.app.layout.focus(self.draft)
             elif self.controller.active.is_set():
                 self.controller.cancel()
-                self.state.notice = "正在停止当前任务；草稿和未发送队列已保留。"
+                self.state.notice = "Stopping task; draft and unsent queue preserved."
             else:
                 if (not self.controller.active.is_set() and not self.state.busy and not self.state.approval
                     and not self.state.closing and not self.state.error and self.state.status not in {"unknown", "conflict"}):
@@ -948,23 +974,23 @@ class TerminalUI:
             self._request_shutdown(confirmed=True)
         elif self._settings_open:
             self.settings_panel.close()
-            self.state.notice = "已取消设置；再按一次 Ctrl+C 退出"
+            self.state.notice = "Settings cancelled; Press Ctrl+C again to exit"
         elif self._sessions_open:
             self.session_picker.close()
-            self.state.notice = "已返回任务；再按一次 Ctrl+C 退出"
+            self.state.notice = "Returned to task; Press Ctrl+C again to exit"
         elif self.controller.active.is_set():
             self.controller.cancel()
-            self.state.notice = "已请求取消；再按一次 Ctrl+C 退出并等待清理。"
+            self.state.notice = "Cancellation requested; Ctrl+C again to exit after cleanup."
         elif self.state.view == "files" and self.app.layout.has_focus(self.file_search):
             self.file_search.buffer.reset()
-            self.state.notice = "已清空文件筛选；再按一次 Ctrl+C 退出"
+            self.state.notice = "File filter cleared; Press Ctrl+C again to exit"
         else:
             if self.palette_open:
                 self._close_palette(restore=False)
             self.draft.text = ""
-            self.state.notice = "再按一次 Ctrl+C 退出"
+            self.state.notice = "Press Ctrl+C again to exit"
         if not event.is_repeat and self.controller.queued_messages():
-            self.state.notice += f"；{len(self.controller.queued_messages())} 条未发送消息将在退出时丢弃"
+            self.state.notice += f"; {len(self.controller.queued_messages())} unsent messages will be discarded on exit"
 
     def _before_render(self, app):
         for event in self.controller.drain():
@@ -985,6 +1011,8 @@ class TerminalUI:
                     self.denying=False
                     self._approval_id=identifier
                 self.approval_visible=True
+                self.body.buffer.cursor_position = 0
+                self.body.window.vertical_scroll = 0
                 self.state.view,self.state.argument="approval",""
                 app.layout.focus(self.approval)
             elif event.get("type")=="approval_closed":
@@ -1003,7 +1031,7 @@ class TerminalUI:
             restored = self.state.architecture.update(self.state.views.get("architecture"))
             if restored is not None:
                 self._architecture_restore = restored
-                self.state.notice = "所选条目已不在本次扫描结果中，已返回可用层级。"
+                self.state.notice = "Selected entry no longer exists; returned to available level."
         fragments = None
         if self.state.view=="approval" and self.state.approval:
             text=approval_view(self.state.approval, max(1,width-4))
@@ -1031,13 +1059,16 @@ class TerminalUI:
                         else:
                             fragments.append([("#858585", line)])
                     elif line.startswith(("❯ ", "● ")):
-                        fragments.append([("#d4d4d4" if line.startswith("❯ ") else "#a6a6a6", line[:2]), ("#eeeeee", line[2:])])
+                        fragments.append([("class:message.user" if line.startswith("❯ ") else "class:message.assistant", line[:2]), ("class:message.text", line[2:])])
                     elif line.startswith("  ! "):
-                        fragments.append([("bold #eeeeee", line)])
+                        fragments.append([("class:error", line)])
                     elif line.startswith(("  · ", "  + ")):
-                        fragments.append([("#a6a6a6", line)])
+                        fragments.append([("class:hint", line)])
                     else:
                         fragments.append([("", line)])
+        text = self._text(text)
+        if fragments is not None:
+            fragments = [[(style, self._text(value)) for style, value in row] for row in fragments]
         selection = (self.state.view, self.state.argument, (self.state.architecture.path, self.state.architecture.selected) if architecture else self.tool_index if self.state.view=="tools" else self.row_index)
         if text!=self._last_document:
             cursor=len(text) if self.state.follow and self.state.view=="chat" and not self.state.welcome else min(self.body.buffer.cursor_position,len(text))

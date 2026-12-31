@@ -7,6 +7,7 @@ from typing import cast
 from uuid import uuid4
 
 from app.core.model_settings import same_model_identity
+from app.core.recovery_budget import recovery_budget_for
 from contextlib import ExitStack
 from app.core.workspace_lock import workspace_write_scope
 from app.agent.persistence import PersistenceError
@@ -20,6 +21,8 @@ from app.models.redaction import redact_value, redaction_secrets
 from app.tools.chat import ChatToolRegistry
 from app.tui.inspection import InspectionService
 from app.tui.text import safe_text
+from app.agent.usage import ObservedModel, checked_observation
+from app.tui.task_evidence import observe_changes, change_report, test_report
 
 
 class TuiController:
@@ -42,6 +45,11 @@ class TuiController:
         self._last_status = "incomplete"
         self._operation_session_id = None
         self._active_kind = ""
+        self._active_tasks = False
+        self._task_id = None
+        self._changes_before = None
+        self._completion_report = None
+        self._usage_records = []
         self._pending: list[dict[str, str]] = []
         self._queue_paused = ""
         self.inspection = InspectionService(workspace, config=config, store=store, backend=backend, cancelled=self.cancelled.is_set)
@@ -55,7 +63,7 @@ class TuiController:
     def configure_model(self, config, model_factory):
         with self._condition:
             if self.active.is_set() or self._preview is not None or self._closing.is_set():
-                raise ValueError("运行期间不能切换模型。")
+                raise ValueError("Cannot switch model during execution.")
             if self._conversation is not None and (not same_model_identity(self.config, config) or self.config.model_name != config.model_name):
                 for message in self._conversation.messages:
                     message.pop("provider_state", None)
@@ -66,7 +74,7 @@ class TuiController:
     def update_model(self, payload):
         with self._condition:
             if self.model_settings is None or self.active.is_set() or self._preview is not None or self._closing.is_set():
-                raise ValueError("运行期间不能切换模型。")
+                raise ValueError("Cannot switch model during execution.")
             message = self.model_settings.update(payload)
             self.configure_model(self.model_settings.config, self.model_settings.build_model)
             return message
@@ -89,7 +97,7 @@ class TuiController:
             if self.active.is_set() or self._closing.is_set() or self.stopped.is_set():
                 return False
             if kind in {"new", "resume"} and self._pending:
-                self._emit({"type": "notice", "message": "请先发送或删除 /queue 中的待处理消息。"})
+                self._emit({"type": "notice", "message": "Send or remove pending messages in /queue first."})
                 return False
             self.active.set()
             self._active_kind = kind
@@ -101,6 +109,9 @@ class TuiController:
 
     def submit(self, prompt):
         with self._condition:
+            if isinstance(prompt, str) and prompt.strip() == "/tasks cancel" and self.active.is_set() and self._active_tasks:
+                self.cancel()
+                return True
             if not isinstance(prompt, str) or not prompt.strip() or self._blocked or self._closing.is_set() or self.stopped.is_set():
                 return False
             prompt = prompt.strip()
@@ -108,7 +119,7 @@ class TuiController:
                 if prompt.startswith("/") or self.active.is_set() and self._active_kind != "ask":
                     return False
                 if len(self._pending) >= 20 or sum(len(item["text"]) for item in self._pending) + len(prompt) > 64000:
-                    self._emit({"type": "notice", "message": "队列已满：最多 20 条、共 64,000 字符；草稿已保留。"})
+                    self._emit({"type": "notice", "message": "Queue full: max 20 messages / 64,000 chars; draft preserved."})
                     return False
                 self._pending.append({"id": str(uuid4()), "text": prompt})
                 self._emit_queue()
@@ -165,7 +176,7 @@ class TuiController:
 
     def _cleanup_container(self, session_id, operation_id, confirmation):
         if self.store is None:
-            raise ValueError("容器清理需要原操作的持久化状态目录。")
+            raise ValueError("Container cleanup requires the original operation state directory.")
         manager = RecoveryManager(self.store)
         result = manager.cleanup_orphan(session_id, operation_id, self.backend, confirmation) if confirmation else manager.preview_cleanup(session_id, operation_id, self.backend)
         self._emit({"type": "view_loaded", "key": f"container-cleanup:{session_id} {operation_id}", "data": {**result, "session_id": session_id, "operation_id": operation_id}})
@@ -176,7 +187,7 @@ class TuiController:
             self._blocked = True
             self._block_reason = "cleanup_completed"
             self._last_status = "unknown"
-            self._emit({"type": "notice", "message": "容器清理已确认；原操作结果仍未知。请 /new 新建会话，新操作仍需审批。"})
+            self._emit({"type": "notice", "message": "Container cleanup confirmed; original outcome unknown. /new starts a session; new operations need approval."})
 
     def apply_conflict_draft(self, path, side):
         return False if self._blocked else self._enqueue("conflict_draft", (path, side))
@@ -205,7 +216,7 @@ class TuiController:
     def cancel(self):
         with self._condition:
             self.cancelled.set()
-            self._queue_paused = "已取消当前任务；Ctrl+R 明确继续"
+            self._queue_paused = "Task cancelled; Ctrl+R to explicitly continue"
             self._emit_queue()
             self._condition.notify_all()
 
@@ -248,22 +259,25 @@ class TuiController:
             linked = self.store.read_events(session_id, limit=1, event_type="operation_changed")["events"]
             operation_session_id = linked[-1].get("operation_session_id") if linked else None
         self._conversation, self._runner = conversation, None
+        self._task_id, self._completion_report, self._changes_before = None, None, None
+        self._usage_records = []
         self._last_status, self._operation_session_id = status, operation_session_id
         self._blocked = status in {"unknown", "conflict"}
         self._block_reason = status if self._blocked else ""
         self._emit({"type": "conversation", "session_id": conversation.session_id, "turns": conversation.turns, "messages": conversation.messages,
             "status": status, "last_run": last_run, "operation_session_id": operation_session_id,
-            "session_status": "saved" if self.store is not None else "memory", "backend_status": self.inspection.backend_status(check=self.backend.identity().get("name") == "local")})
+            "git_status": self.inspection.git_status(), "session_status": "saved" if self.store is not None else "memory", "backend_status": self.inspection.backend_status(check=self.backend.identity().get("name") == "local")})
         for event in events:
             if event.get("type") not in {"model_delta", "run_finished"}:
                 self._emit(event)
+        self._emit({"type": "task_batch_changed", "batch": conversation.task_batch})
 
     def _runner_for_turn(self):
         conversation = cast(ChatConversation, self._conversation)
         if self._runner is None:
             if self.model_factory is None:
                 raise ValueError("model_not_configured")
-            model = self.model_factory()
+            model = self._observe_model(self.model_factory())
             def on_event(event):
                 if event.get("status") in {"unknown", "conflict"}:
                     self._last_status = event["status"]
@@ -271,16 +285,38 @@ class TuiController:
                 self._emit(event)
             self._runner = ChatRunner(model=model, workspace=self.workspace,
                 spec=AgentSpec.from_config(self.config),
-                on_event=on_event, on_detail=self._emit, approval_handler=self._approval, memory=MemoryStore(self.workspace))
+                on_event=on_event, on_detail=self._emit, approval_handler=self._approval, memory=MemoryStore(self.workspace),
+                plan_state=getattr(conversation, "plan", None),
+                task_batch=conversation.task_batch, on_task_change=conversation.save_task_batch)
+            runner = self._runner
+            runner.observe_task_model = self._observe_model
+            runner.on_plan_change = lambda: conversation.save(messages=runner.messages, turns=conversation.turns)
             self._runner.restore_history(conversation.messages)
         return self._runner
+
+    def _observe_model(self, model, task=None):
+        conversation = cast(ChatConversation, self._conversation)
+        identity = {"task_id": self._task_id or "unknown", "agent": task.task_id if task is not None else "main",
+                    "model": task.role.model if task is not None else self.config.model_name,
+                    "protocol": self.config.model_protocol}
+        def emit(event):
+            with redaction_secrets(*(self.model_settings.secrets if self.model_settings is not None else ())):
+                event = redact_value(event)
+            conversation.append_event(event)
+            self._usage_records.append(event["usage_observation"])
+            self._usage_records = self._usage_records[-2000:]
+            self._emit(event)
+        return ObservedModel(model, emit, lambda: {**identity, "task_id": self._task_id or "unknown"})
 
     def _gate(self):
         return create_chat_gate(self.workspace, self.backend, actor="local-cli-user",
                                 run_id=str(uuid4()), cancelled=self.cancelled.is_set, store=self.store)
 
     def _ask(self, prompt):
-        self._emit({"type": "turn_started", "prompt": prompt})
+        self._task_id = str(uuid4())
+        self._changes_before = observe_changes(self.inspection)
+        self._completion_report = None
+        self._emit({"type": "turn_started", "prompt": prompt, "task_id": self._task_id})
         memory_result = skills_command(self.workspace, prompt)
         if memory_result is None:
             memory_result = memory_command(self.workspace, prompt)
@@ -291,20 +327,39 @@ class TuiController:
             return True
         runner = self._runner_for_turn()
         conversation = cast(ChatConversation, self._conversation)
+        if prompt.strip().split(maxsplit=1)[0] == "/tasks":
+            from app.agent.task_commands import TaskCommands
+            self._active_tasks = True
+            try:
+                turn = TaskCommands(runner, conversation, config=self.config, backend=self.backend,
+                    recovery_budget=recovery_budget_for(self.config, conversation),
+                    model_factory=self.model_factory, approve=self._approval,
+                    cancelled=self.cancelled.is_set,
+                    on_state=lambda state: self._emit({"type": "task_batch_changed", "batch": state})).handle(prompt)
+            finally:
+                self._active_tasks = False
+            self._last_status = turn.status
+            conversation.save(messages=runner.messages, turns=conversation.turns + 1, status=turn.status)
+            self._emit({"type": "turn_completed", "status": turn.status, "answer": turn.answer,
+                        "error_code": turn.error_code, "turns": conversation.turns,
+                        "session_id": conversation.session_id})
+            return turn.error_code is None
         # Save the submitted prompt before making a model request. Runner owns a
         # separate history and appends the same prompt exactly once in ask().
         conversation.save(messages=[*runner.messages, {"role": "user", "content": prompt}], turns=conversation.turns)
         gate = self._gate()
         self._operation_session_id = gate.approvals.session_id
         try:
+            conversation.restore_execution_evidence(gate)
             conversation.link_operation_session(gate.approvals.session_id)
             from app.tools.artifacts import ArtifactStore
             with ArtifactStore(self.workspace, gate.policy.context.run_id) as artifacts:
-                runner.tool_registry = ChatToolRegistry(gate, max_output_chars=self.config.max_output_chars, artifact_store=artifacts, denial_reason=lambda: self._denial_reason)
+                runner.tool_registry = ChatToolRegistry(gate, max_output_chars=self.config.max_output_chars, artifact_store=artifacts, denial_reason=lambda: self._denial_reason, enabled_tools=self.config.enabled_tools)
                 turn = runner.ask(prompt, cancelled=self.cancelled.is_set)
         finally:
             gate.close()
         self._blocked = turn.status in {"unknown", "conflict"}
+        self._completion_report = turn.completion_report
         self._last_status = turn.status
         self._block_reason = turn.status if self._blocked else ""
         turns = conversation.turns + 1
@@ -320,7 +375,20 @@ class TuiController:
 
     def _inspect(self, name, argument):
         key = name + (":" + argument if argument else "")
-        if name == "sessions":
+        if name == "usage":
+            import json
+            from app.agent.usage import estimate
+            pricing = json.loads(argument) if argument else None
+            if pricing is not None:
+                if not isinstance(pricing, dict) or not isinstance(pricing.get("model"), str) or not isinstance(pricing.get("protocol"), str):
+                    raise ValueError("Price JSON requires exact model and protocol")
+                estimate({"input_tokens": None}, {key: value for key, value in pricing.items() if key not in {"model", "protocol"}})
+            data = {**self._usage_history(), "task_id": self._task_id, "pricing": pricing}
+        elif name == "changes":
+            data = change_report(self._changes_before, observe_changes(self.inspection), self._completion_report)
+        elif name == "tests":
+            data = test_report(self.workspace, self._completion_report, cancelled=self.cancelled.is_set)
+        elif name == "sessions":
             data = self.inspection.sessions()
         elif name in {"session", "reconciliation"}:
             data = self.inspection.session(argument)
@@ -339,7 +407,7 @@ class TuiController:
             elif section == "conflicts":
                 data = self.inspection.conflicts(path or None)
             else:
-                raise ValueError("Git 页面：status / diff / history / conflicts [path]")
+                raise ValueError("Git: status / diff / history / conflicts [path]")
         elif name == "status":
             data = self.inspection.backend_status(check=argument == "check")
         elif name == "architecture":
@@ -347,12 +415,37 @@ class TuiController:
         elif name == "activity":
             data = self._activity()
         else:
-            raise ValueError("未知只读视图")
+            raise ValueError("Unknown read-only view")
         self._emit({"type": "view_loaded", "key": key, "data": data})
+
+    def _usage_history(self):
+        records = list(self._usage_records)
+        truncated = len(records) >= 2000
+        if self.store is None:
+            return {"records": records, "truncated": True}
+        page = self.store.list_sessions_page(limit=200)
+        truncated |= page["truncated"]
+        remaining = 4000
+        for session in page["sessions"]:
+            if self.cancelled.is_set() or remaining <= 0:
+                truncated = True
+                break
+            if session.get("policy_version") != "phase6a-v1":
+                continue
+            events = self.store.read_events(session["session_id"], limit=min(remaining, 1000), event_type="custom")
+            truncated |= events["truncated"]
+            remaining -= len(events["events"])
+            for event in events["events"]:
+                if "usage_observation" in event:
+                    try:
+                        records.append(checked_observation(event["usage_observation"]))
+                    except ValueError:
+                        truncated = True
+        return {"records": records, "truncated": truncated}
 
     def _activity(self):
         if self.store is None:
-            return {"status": "unavailable", "reason": "持久化关闭；无历史记录", "events": []}
+            return {"status": "unavailable", "reason": "Persistence disabled; no history", "events": []}
         events: list[dict[str, object]] = []
         seen, truncated = set(), False
         remaining = 1000
@@ -385,6 +478,9 @@ class TuiController:
 
     def _draft(self, path, side):
         conversation = cast(ChatConversation, self._conversation)
+        if getattr(getattr(conversation, "plan", None), "phase", "off") != "off":
+            self._emit({"type": "turn_completed", "status": "denied", "answer": "In plan mode, propose patches through an approved version; exit plan mode before preparing conflict drafts."})
+            return
         draft = self.inspection.conflict_draft(path, side)
         self._emit({"type": "view_loaded", "key": "conflict-draft", "data": draft})
         if draft.get("status") != "draft":
@@ -392,8 +488,9 @@ class TuiController:
         gate = self._gate()
         self._operation_session_id = gate.approvals.session_id
         try:
+            conversation.restore_execution_evidence(gate)
             conversation.link_operation_session(gate.approvals.session_id)
-            registry = ChatToolRegistry(gate, max_output_chars=self.config.max_output_chars, denial_reason=lambda: self._denial_reason)
+            registry = ChatToolRegistry(gate, max_output_chars=self.config.max_output_chars, denial_reason=lambda: self._denial_reason, enabled_tools=self.config.enabled_tools)
             proposal = registry.execute("propose_patch", draft["patch"])
             try:
                 result = registry.resolve_approval(proposal["operation_id"], self._approval) if proposal.get("status") == "awaiting_approval" else proposal
@@ -444,7 +541,7 @@ class TuiController:
                         self._draft(*cast(tuple[str, ...], value))
                     elif kind == "reconcile":
                         if self.store is None:
-                            raise ValueError("持久化关闭")
+                            raise ValueError("Persistence disabled")
                         result = RecoveryManager(self.store).reconcile(*cast(tuple[str, ...], value))
                         session_id = cast(tuple[str, ...], value)[0]
                         self._emit({"type": "view_loaded", "key": "reconciliation-result:" + session_id, "data": result})
@@ -468,7 +565,7 @@ class TuiController:
                         self._active_kind = ""
                         if kind == "ask":
                             if not successful and not self._queue_paused:
-                                self._queue_paused = "任务未正常结束或保存失败；处理后 Ctrl+R 明确继续"
+                                self._queue_paused = "Task did not finish or save failed; resolve then Ctrl+R to continue"
                             if self._pending and successful and not self.cancelled.is_set() and not self._queue_paused:
                                 self.continue_queue()
                             else:

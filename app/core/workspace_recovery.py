@@ -23,7 +23,7 @@ class WorkspaceRecoveryError(PersistenceError):
 
 def _identifier(value):
     if not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value) is None:
-        raise WorkspaceRecoveryError("恢复登记编号无效。")
+        raise WorkspaceRecoveryError("Invalid recovery registration ID.")
     return value
 
 
@@ -32,7 +32,7 @@ def _decode_json(text):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise WorkspaceRecoveryError("恢复登记字段冲突。")
+                raise WorkspaceRecoveryError("Conflicting recovery registration fields.")
             result[key] = value
         return result
     return json.loads(text, object_pairs_hook=unique)
@@ -42,14 +42,14 @@ def _read_json(path):
     _check_existing_components(path)
     metadata = path.stat()
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 1024 * 1024:
-        raise WorkspaceRecoveryError("恢复登记文件无效。")
+        raise WorkspaceRecoveryError("Invalid recovery registration file.")
     return _decode_json(path.read_text(encoding="utf-8"))
 
 
 def _write_json(path, value):
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
     if len(encoded) > 1024 * 1024:
-        raise WorkspaceRecoveryError("恢复登记超过容量，拒绝执行。")
+        raise WorkspaceRecoveryError("Recovery registration capacity exceeded; execution denied.")
     _check_existing_components(path)
     descriptor, temporary = tempfile.mkstemp(prefix=".commit-", dir=path.parent)
     try:
@@ -86,22 +86,22 @@ class WorkspaceRecoveryRegistry:
 
     def _validate_resource(self, intent, resource):
         if intent["action"] not in {"run_tests", "backend_check"} or not isinstance(resource, dict) or set(resource) != {"kind", "name", "container_id", "image", "labels"}:
-            raise WorkspaceRecoveryError("恢复资源类型或执行域无效。")
+            raise WorkspaceRecoveryError("Invalid recovery resource type or execution domain.")
         if resource["kind"] != "docker_container" or not isinstance(resource["name"], str) or re.fullmatch(r"codeatlas-(?:probe-)?[0-9a-f]{32}", resource["name"]) is None:
-            raise WorkspaceRecoveryError("恢复容器名称无效。")
+            raise WorkspaceRecoveryError("Invalid recovery container name.")
         if resource["container_id"] is not None and (not isinstance(resource["container_id"], str) or re.fullmatch(r"[0-9a-f]{64}", resource["container_id"]) is None):
-            raise WorkspaceRecoveryError("恢复容器编号无效。")
+            raise WorkspaceRecoveryError("Invalid recovery container ID.")
         if not isinstance(resource["image"], str) or re.fullmatch(r"sha256:[0-9a-f]{64}", resource["image"]) is None:
-            raise WorkspaceRecoveryError("恢复容器镜像无效。")
+            raise WorkspaceRecoveryError("Invalid recovery container image.")
         labels = {"codeatlas.managed-by": "codeatlas", "codeatlas.owner": hashlib.sha256(self.workspace.encode()).hexdigest(), "codeatlas.operation": intent["operation_id"], "codeatlas.session": intent["session_id"]}
         if resource["labels"] != labels:
-            raise WorkspaceRecoveryError("恢复容器归属无效。")
+            raise WorkspaceRecoveryError("Invalid recovery container ownership.")
 
     def validate_resource(self, intent, resource):
         self._validate_resource(intent, resource)
         previous = intent.get("resource")
         if previous is None or any(previous[key] != resource[key] for key in ("kind", "name", "image", "labels")) or previous["container_id"] not in (None, resource["container_id"]):
-            raise WorkspaceRecoveryError("恢复资源身份发生变化。")
+            raise WorkspaceRecoveryError("Recovery resource identity changed.")
 
     def _validate_intent(self, key, intent):
         _identifier(key)
@@ -131,10 +131,10 @@ class WorkspaceRecoveryRegistry:
                 stream.seek(1)
                 marker = stream.read(2)
             if marker not in {b"", b"C"}:
-                raise WorkspaceRecoveryError("恢复登记初始化标记无效。")
+                raise WorkspaceRecoveryError("Invalid recovery registration initialization marker.")
             if not path.exists():
                 if marker == b"C":
-                    raise WorkspaceRecoveryError("已初始化的恢复登记丢失，禁止继续执行。")
+                    raise WorkspaceRecoveryError("The initialized recovery registration is missing; further execution is denied.")
                 _write_json(path, {"version": 1, "workspace": self.workspace, "pending": {}})
             value = _read_json(path)
             if not isinstance(value, dict) or set(value) != {"version", "workspace", "pending"} or type(value["version"]) is not int or value["version"] != 1 or value["workspace"] != self.workspace or not isinstance(value["pending"], dict):
@@ -150,7 +150,7 @@ class WorkspaceRecoveryRegistry:
                     os.fsync(stream.fileno())
             return value
         except (OSError, ValueError, TypeError, RecursionError) as error:
-            raise WorkspaceRecoveryError("恢复登记无法可靠读取，禁止继续执行。") from error
+            raise WorkspaceRecoveryError("The recovery registration cannot be read reliably; further execution is denied.") from error
 
     @workspace_serialized
     def pending(self):
@@ -159,7 +159,7 @@ class WorkspaceRecoveryRegistry:
     @workspace_serialized
     def ensure_clear(self):
         if self.pending():
-            raise WorkspaceRecoveryError("工作区存在结果未知的操作，请先核对权威回执。")
+            raise WorkspaceRecoveryError("The workspace has operations with unknown outcomes; reconcile authoritative receipts first.")
 
     @workspace_serialized
     def record_intent(self, operation_id, *, state_dir, session_id, backend_identity, store=None):
@@ -167,40 +167,40 @@ class WorkspaceRecoveryRegistry:
         _identifier(operation_id)
         _identifier(session_id)
         if self.abandonment(operation_id) is not None:
-            raise WorkspaceRecoveryError("操作编号已有不可覆盖的放弃审计记录。")
+            raise WorkspaceRecoveryError("The operation ID already has an abandonment audit record that cannot be overwritten.")
         data = self._read()
         if data["pending"]:
-            raise WorkspaceRecoveryError("工作区存在未完成的执行登记。")
+            raise WorkspaceRecoveryError("The workspace has an unfinished execution registration.")
         directory = None
         identity = None
         if state_dir is not None:
             directory = Path(state_dir).absolute()
             _check_existing_components(directory)
             if directory.is_relative_to(Path(self.workspace)):
-                raise WorkspaceRecoveryError("权威状态目录不能位于工作区内。")
+                raise WorkspaceRecoveryError("The authoritative state directory must be outside the workspace.")
             database = directory / "state.sqlite3"
             if database.exists():
                 metadata = database.stat()
                 identity = [metadata.st_dev, metadata.st_ino]
         action = backend_identity.get("action", "run_tests")
         if action not in {"run_tests", "run_command", "apply_patch", "backend_check"}:
-            raise WorkspaceRecoveryError("恢复登记执行域无效。")
+            raise WorkspaceRecoveryError("Invalid recovery registration execution domain.")
         fingerprint = hashlib.sha256(json.dumps(backend_identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
         data["pending"][operation_id] = {"operation_id": operation_id, "session_id": session_id, "state_dir": str(directory) if directory is not None else None, "database_identity": identity, "backend_sha256": fingerprint, "action": action}
         if store is not None and hasattr(store, "recovery_identity"):
             if state_dir is not None:
-                raise WorkspaceRecoveryError("PG 权威记录不能混用 SQLite 路径。")
+                raise WorkspaceRecoveryError("PG authoritative records must not use SQLite paths.")
             data["pending"][operation_id]["postgres_authority"] = store.recovery_identity()
         _write_json(self._path(), data)
 
     @workspace_serialized
     def record_resource(self, operation_id, resource):
         if self.abandonment(operation_id) is not None:
-            raise WorkspaceRecoveryError("已有放弃审计的恢复资源不能修改。")
+            raise WorkspaceRecoveryError("Recovery resources with abandonment audit records cannot be modified.")
         data = self._read()
         intent = data["pending"].get(_identifier(operation_id))
         if intent is None:
-            raise WorkspaceRecoveryError("恢复资源没有对应的执行登记。")
+            raise WorkspaceRecoveryError("The recovery resource has no corresponding execution registration.")
         self._validate_resource(intent, resource)
         if "resource" in intent:
             self.validate_resource(intent, resource)
@@ -229,18 +229,18 @@ class WorkspaceRecoveryRegistry:
                 raise ValueError("confirmation")
             return deepcopy(value)
         except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-            raise WorkspaceRecoveryError("放弃未知结果的审计记录无效，禁止继续执行。") from error
+            raise WorkspaceRecoveryError("The audit record for abandoning an unknown outcome is invalid; further execution is denied.") from error
 
     @workspace_serialized
     def finish_abandonment(self, operation_id):
         audit = self.abandonment(operation_id)
         if audit is None:
-            raise WorkspaceRecoveryError("未找到放弃未知结果的审计记录。")
+            raise WorkspaceRecoveryError("No audit record found for abandoning the unknown outcome.")
         data = self._read()
         intent = data["pending"].get(operation_id)
         if intent is not None:
             if intent != audit["intent"]:
-                raise WorkspaceRecoveryError("放弃记录与待核对操作不一致。")
+                raise WorkspaceRecoveryError("The abandonment record does not match the operation awaiting reconciliation.")
             del data["pending"][operation_id]
             _write_json(self._path(), data)
         return {"status": "abandoned", "outcome": "unknown", "operation_id": operation_id, "session_id": audit["intent"]["session_id"], "cleanup_confirmed": True, "requires_reconciliation": False, "replayed": False}
@@ -249,15 +249,15 @@ class WorkspaceRecoveryRegistry:
     def record_abandonment(self, operation_id, *, resource, resource_status, confirmation):
         intent = self._read()["pending"].get(operation_id)
         if intent is None:
-            raise WorkspaceRecoveryError("未找到待放弃的执行登记。")
+            raise WorkspaceRecoveryError("No execution registration found to abandon.")
         self.validate_resource(intent, resource)
         if resource_status not in {"present", "absent"} or resource["container_id"] is None or confirmation != cleanup_confirmation(self.workspace, intent, resource, resource_status):
-            raise WorkspaceRecoveryError("资源清理确认与执行登记不匹配。")
+            raise WorkspaceRecoveryError("Resource cleanup confirmation does not match the execution registration.")
         audit = {"version": 1, "workspace": self.workspace, "intent": intent, "resource": resource, "resource_status": resource_status, "confirmation": confirmation, "status": "abandoned", "outcome": "unknown", "cleanup_confirmed": True}
         path = self._abandonment_path(operation_id)
         previous = self.abandonment(operation_id)
         if previous is not None and previous != audit:
-            raise WorkspaceRecoveryError("放弃记录已经存在，不能覆盖。")
+            raise WorkspaceRecoveryError("The abandonment record already exists and cannot be overwritten.")
         if previous is None:
             _write_json(path, audit)
         return self.finish_abandonment(operation_id)
@@ -271,12 +271,12 @@ class WorkspaceRecoveryRegistry:
     def commit_memory_receipt(self, operation_id, receipt):
         intent = self._read()["pending"].get(operation_id)
         if intent is None or intent["state_dir"] is not None or "postgres_authority" in intent:
-            raise WorkspaceRecoveryError("内存回执与当前登记不匹配。")
+            raise WorkspaceRecoveryError("The in-memory receipt does not match the current registration.")
         value = {key: receipt[key] for key in ("status", "result_sha256", "cleanup_confirmed") if key in receipt}
         value.update(operation_id=operation_id, session_id=intent["session_id"], workspace=self.workspace)
         path = self._memory_path(operation_id)
         if path.exists():
-            raise WorkspaceRecoveryError("权威回执已经存在，不能覆盖。")
+            raise WorkspaceRecoveryError("The authoritative receipt already exists and cannot be overwritten.")
         _write_json(path, value)
 
     def _receipt(self, intent, store=None):
@@ -331,7 +331,7 @@ class WorkspaceRecoveryRegistry:
             with execution_context(context):
                 result = backend.check()
             if not isinstance(result, dict) or result.get("status") not in {"ready", "failed", "cancelled", "unavailable", "unknown"}:
-                raise ValueError("后端探针结果无效。")
+                raise ValueError("Invalid backend probe result.")
             receipt = {"status": "succeeded" if result["status"] == "ready" else result["status"], "result_sha256": hashlib.sha256(json.dumps(result, sort_keys=True, allow_nan=False).encode()).hexdigest(), "cleanup_confirmed": result.get("cleanup_confirmed", False)}
             self.commit_memory_receipt(operation_id, receipt)
             self.record_receipt(operation_id, receipt_reference=receipt)
@@ -354,17 +354,17 @@ class WorkspaceRecoveryRegistry:
             if total >= budget or shutil.disk_usage(directory).free < 1024**3 + RECOVERY_RESERVE_BYTES:
                 raise ValueError('authority_budget_exhausted')
         except (OSError, ValueError) as error:
-            raise WorkspaceRecoveryError('权威记录或所在磁盘预算不足，拒绝新的副作用。') from error
+            raise WorkspaceRecoveryError('The authoritative record or disk budget is insufficient; new side effects are denied.') from error
 
     @workspace_serialized
     def record_receipt(self, operation_id, *, receipt_reference, store=None):
         data = self._read()
         intent = data["pending"].get(operation_id)
         if intent is None:
-            raise WorkspaceRecoveryError("未找到执行登记。")
+            raise WorkspaceRecoveryError("Execution registration not found.")
         receipt = self._receipt(intent, store)
         if receipt is None or not isinstance(receipt_reference, dict) or receipt_reference.get("result_sha256") != receipt["result_sha256"]:
-            raise WorkspaceRecoveryError("权威回执缺失、未知或冲突，必须继续核对。")
+            raise WorkspaceRecoveryError("The authoritative receipt is missing, unknown, or conflicting; reconciliation must continue.")
         del data["pending"][operation_id]
         _write_json(self._path(), data)
 
@@ -375,6 +375,6 @@ class WorkspaceRecoveryRegistry:
         intent = self._read()["pending"].get(operation_id)
         receipt = self._receipt(intent, store) if intent is not None else None
         if receipt is None:
-            raise WorkspaceRecoveryError("没有可确认的权威回执；没有重放操作。")
+            raise WorkspaceRecoveryError("No authoritative receipt is available for confirmation; no operation was replayed.")
         self.record_receipt(operation_id, receipt_reference={"result_sha256": receipt["result_sha256"]}, store=store)
         return {"status": "reconciled", "operation_id": operation_id, "replayed": False}

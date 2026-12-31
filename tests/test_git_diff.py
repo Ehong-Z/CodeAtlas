@@ -58,6 +58,30 @@ class GitDiffTests(unittest.TestCase):
         self.assertNotIn(".env", json.dumps(result))
         self.assertEqual((self.root / ".git" / "index").read_bytes(), before_index)
 
+    def test_metadata_preserves_safe_line_ending_configuration(self):
+        self.repository()
+        self.command("config", "core.autocrlf", "true")
+        from app.tools.git_diff import _prepare_metadata
+        with tempfile.TemporaryDirectory() as directory:
+            safe, _ = _prepare_metadata(self.root, directory)
+            self.assertIn("autocrlf = true", (safe / "config").read_text(encoding="ascii"))
+
+    def test_metadata_preserves_index_timestamp_and_bytes(self):
+        self.repository()
+        (self.root / "ordinary.txt").write_text("tracked\n", encoding="utf-8")
+        self.command("add", "ordinary.txt")
+        original = self.root / ".git/index"
+        original_bytes = original.read_bytes()
+        timestamp = 1_700_000_000_000_000_000
+        os.utime(original, ns=(timestamp, timestamp))
+        from app.tools.git_diff import _prepare_metadata
+        with tempfile.TemporaryDirectory() as directory:
+            safe, _ = _prepare_metadata(self.root, directory)
+            self.assertEqual((safe / "index").read_bytes(), original_bytes)
+            self.assertEqual((safe / "index").stat().st_mtime_ns, timestamp)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(original.stat().st_mtime_ns, timestamp)
+
     def test_sensitive_rename_source_denies_repository_diff(self):
         self.repository()
         (self.root / ".env").write_text("must not disclose\n", encoding="utf-8")

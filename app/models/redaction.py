@@ -28,7 +28,7 @@ _MEMORY_SECRETS: ContextVar[tuple[str, ...]] = ContextVar("codeatlas_redaction_s
 def redaction_secrets(*values: str | None):
     """Protect process-memory credentials within one request or task context."""
     if any(value is not None and not isinstance(value, str) for value in values):
-        raise TypeError("脱敏凭据必须是字符串。")
+        raise TypeError("Redaction credentials must be strings.")
     combined = tuple(sorted({*_MEMORY_SECRETS.get(), *(value for value in values if value)}, key=len, reverse=True))
     token = _MEMORY_SECRETS.set(combined)
     try:
@@ -176,9 +176,9 @@ class StreamingRedactor:
 
     def feed(self, text):
         if not isinstance(text, str):
-            raise TypeError("流式文本必须是字符串。")
+            raise TypeError("Streaming text must be a string.")
         if self._finished:
-            raise ValueError("脱敏流已结束。")
+            raise ValueError("The redaction stream has ended.")
         return self._configured.feed(self._assignments.feed(text))
 
     def finish(self):
@@ -190,7 +190,7 @@ class StreamingRedactor:
 
 def redact_text(text):
     if not isinstance(text, str):
-        raise TypeError("脱敏文本必须是字符串。")
+        raise TypeError("Text to redact must be a string.")
     sanitizer = StreamingRedactor()
     return sanitizer.feed(text) + sanitizer.finish()
 
@@ -215,7 +215,7 @@ class _JSONBudgetExceeded(ValueError):
 
 
 def _reject_json_constant(value):
-    raise ValueError("非有限数值不是有效JSON。")
+    raise ValueError("Non-finite numbers are not valid JSON.")
 
 
 def _sensitive_field(name):
@@ -271,7 +271,7 @@ class _SerializedRedactor:
 def redact_serialized_text(text):
     """Redact nested JSON strings within fixed byte, node, and depth budgets."""
     if not isinstance(text, str):
-        raise TypeError("脱敏文本必须是字符串。")
+        raise TypeError("Text to redact must be a string.")
     sanitizer = _SerializedRedactor()
     try:
         value = sanitizer.parse(text)

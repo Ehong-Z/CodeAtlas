@@ -22,7 +22,11 @@ class RepairState:
         if status == "succeeded" and evidence and exit_code == 0 and type(result.get("tests_run")) is int and result["tests_run"] > 0 and ("error" not in result if error_field_absent else not result.get("error")):
             self.pending = False
         if status == "failed":
-            if evidence and exit_code != 0 and not result.get("error"):
+            reported_test_failure = (
+                result.get("error") == {"code": "test_failed"}
+                and type(result.get("tests_run")) is int and result["tests_run"] > 0
+            )
+            if evidence and exit_code != 0 and (not result.get("error") or reported_test_failure):
                 self.pending = True
             else:
                 return True

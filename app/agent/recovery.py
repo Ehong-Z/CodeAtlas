@@ -83,16 +83,16 @@ class RecoveryManager:
                 return
             metadata = (Path(intent["state_dir"]) / "state.sqlite3").stat()
             if [metadata.st_dev, metadata.st_ino] != intent["database_identity"]:
-                raise WorkspaceRecoveryError("权威数据库身份发生变化。")
+                raise WorkspaceRecoveryError("Authoritative database identity changed.")
         records = self.store.read_session(intent["session_id"])
         operation = next((item for item in records["operations"] if item["operation_id"] == intent["operation_id"]), None)
         if operation is None or operation["action"] != intent["action"]:
-            raise PersistenceConflict("清理操作与权威记录不一致。")
+            raise PersistenceConflict("The cleanup operation does not match the authoritative record.")
         if operation["status"] == "executing":
             checkpoint = self._current_checkpoint(records, operation)
             self.store.recover_operation(intent["session_id"], intent["operation_id"], status="unknown", checkpoint=checkpoint, receipt={"status": "unknown", "snapshot_sha256": checkpoint.get("snapshot_sha256")}, event_type="operation_finished")
         elif operation["status"] != "unknown":
-            raise PersistenceConflict("已有终态的操作不能放弃为未知结果。")
+            raise PersistenceConflict("An operation with a terminal state cannot be abandoned as an unknown outcome.")
 
     @workspace_serialized
     def cleanup_orphan(self, session_id, operation_id, backend, confirmation):
@@ -288,7 +288,7 @@ class RecoveryManager:
         records = self.store.read_session(session_id)
         operation = next((item for item in records["operations"] if item["operation_id"] == operation_id), None)
         if operation is None:
-            raise PersistenceConflict("审计操作不存在。")
+            raise PersistenceConflict("Audit operation not found.")
         if operation["status"] == "executing":
             checkpoint = self._current_checkpoint(records, operation)
             recovered = self.store.recover_operation(
